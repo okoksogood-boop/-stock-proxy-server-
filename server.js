@@ -1,6 +1,6 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-11-28-A(管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取,不再寫死在程式碼)
+// 版本:2026-11-28-C(新增 /api/broker 券商分點、/api/overnight 美股夜間風險資料;前版 11-28-A 管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取)
 // 前一版:2026-10-31(AI分析改成 3～4 句、句與句用「｜」分隔、每句開頭放方向符號,給網頁個股「AI分析」格依語氣上色)
 // 前一版:2026-10-29(新增 /api/daytrade/:code 證交所當日沖銷交易標的TWTB4U,給網頁個股「⚡當沖參考」判斷能否當沖與當沖比率;與每日股票趨勢報表 2026-10-29-E 同一套邏輯)
 // 前一版:2026-10-11(三個AI功能改用 Gemini Flash-Lite 優先、Groq 備援;需在Render設定 GEMINI_API_KEY)
@@ -1349,6 +1349,142 @@ app.get('/api/intraday/:code', async (req, res) => {
     }
   }
   return res.status(404).json({ error: `查無「${code}」的盤中資料` });
+});
+
+// ==================== 【2026-11-28-C】第 3 階段:🏦券商分點、🌙美股夜間風險(與每日報表同一套解析) ====================
+// 🏦券商分點:富邦DJ「主力進出」頁(凱基/元大備援,三站內容相同);period=1 近一日、5 近五日;30 分鐘快取
+// 解析與報表 ConvertFrom-BrokerFlowHtml 相同:每列 10 格,左 5 格買超、右 5 格賣超,第 4 格是淨張數,券商名稱連結含 zco0
+function parseBrokerFlowHtml(html) {
+  if (!html) return null;
+  const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+  const toNum = (s) => { const x = strip(s).replace(/[,\s]/g, ''); const d = parseFloat(x); return x !== '' && isFinite(d) ? d : null; };
+  const buy = [], sell = [];
+  const trRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let m;
+  while ((m = trRe.exec(html))) {
+    const cells = [];
+    const tdRe = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+    let c;
+    while ((c = tdRe.exec(m[1]))) cells.push(c[1]);
+    if (cells.length < 10) continue;
+    for (const [i, list] of [[0, buy], [5, sell]]) {
+      const nm = strip(cells[i]);
+      const net = toNum(cells[i + 3]);
+      if (nm && net != null && /zco0/.test(cells[i])) list.push({ name: nm, net });
+    }
+  }
+  if (!buy.length && !sell.length) return null;
+  const grab = (label) => { const r = new RegExp(`${label}\\s*</td>\\s*<td[^>]*>([^<]+)</td>`, 'i').exec(html); return r ? toNum(r[1]) : null; };
+  const dt = /最後更新日[:：]\s*(\d{4}\/\d{1,2}\/\d{1,2})/.exec(html);
+  return { date: dt ? dt[1] : '', buy, sell, buyTotal: grab('合計買超張數'), sellTotal: grab('合計賣超張數'), buyCost: grab('平均買超成本'), sellCost: grab('平均賣超成本') };
+}
+const brokerCache = {};
+const BROKER_CACHE_MS = 30 * 60 * 1000;
+async function getBrokerFlow(code, period) {
+  const key = `${code}_${period}`;
+  const hit = brokerCache[key];
+  if (hit && Date.now() - hit.at < (hit.ttl || BROKER_CACHE_MS)) return hit.data;
+  const suffix = period > 1 ? `_${period}` : '';
+  const errs = [];
+  for (const h of [{ n: '富邦', u: 'https://fubon-ebrokerdj.fbs.com.tw' }, { n: '凱基', u: 'https://kgieworld.moneydj.com' }, { n: '元大', u: 'https://jdata.yuanta.com.tw' }]) {
+    try {
+      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 8000);
+      const r = await fetch(`${h.u}/z/zc/zco/zco_${code}${suffix}.djhtm`, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, signal: ac.signal });
+      clearTimeout(tm);
+      if (!r.ok) { errs.push(`${h.n}:HTTP ${r.status}`); continue; }
+      const html = iconv.decode(Buffer.from(await r.arrayBuffer()), 'big5');
+      const d = parseBrokerFlowHtml(html);
+      if (d) { d.source = h.n; brokerCache[key] = { at: Date.now(), data: d }; return d; }
+      errs.push(`${h.n}:頁面沒有分點表格`);
+    } catch (e) { errs.push(`${h.n}:${e.message}`); }
+  }
+  // 抓不到也記 10 分鐘,避免券商網站擋住時每次查詢都多等好幾秒
+  const fail = { failed: true, error: errs.join(';') };
+  brokerCache[key] = { at: Date.now(), data: fail, ttl: 10 * 60 * 1000 };
+  return fail;
+}
+// 用法: GET /api/broker/2330 → { d1, d5 }(各自可能是 { failed, error })
+app.get('/api/broker/:code', async (req, res) => {
+  const code = String(req.params.code || '').trim();
+  if (!/^\d{4,6}[A-Z]?$/.test(code)) return res.status(400).json({ error: '代號格式不對' });
+  const [d1, d5] = await Promise.all([getBrokerFlow(code, 1), getBrokerFlow(code, 5)]);
+  return res.json({ d1, d5 });
+});
+
+// 🌙美股夜間風險:費半、輝達/超微/博通/台積電ADR、台指期與台積電期貨夜盤(Yahoo股市)、期交所日盤最低價;10 分鐘快取
+async function fetchYahooDaily(symbol) {
+  try {
+    const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const res0 = j?.chart?.result?.[0];
+    const closes = (res0?.indicators?.quote?.[0]?.close || []).filter((v) => v != null);
+    if (closes.length < 2) return null;
+    const meta = res0.meta || {};
+    const reg = meta.currentTradingPeriod && meta.currentTradingPeriod.regular;
+    const nowSec = Date.now() / 1000;
+    const last = closes[closes.length - 1], prev = closes[closes.length - 2];
+    return {
+      last: +last.toFixed(2), chgPct: +(((last - prev) / prev) * 100).toFixed(2),
+      marketTime: meta.regularMarketTime || null,
+      open: !!(reg && nowSec >= reg.start && nowSec <= reg.end),
+    };
+  } catch (e) { return null; }
+}
+// 與報表 Get-TXNightSession(Yahoo股市方法)同一套解析:成交、最高、最低、昨收;方向用成交對昨收決定
+async function fetchYahooFutureNight(yahooCode) {
+  try {
+    const r = await fetch(`https://tw.stock.yahoo.com/future/${yahooCode}`, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36' }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    const text = (await r.text()).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/,/g, '').replace(/\s+/g, ' ');
+    const g = (label) => { const m = new RegExp(`${label}\\s*(-?[\\d.]+)`).exec(text); return m ? parseFloat(m[1]) : null; };
+    const last = g('成交'), low = g('最低'), prev = g('昨收'), high = g('最高');
+    const pctM = /漲幅\s*(-?[\d.]+)%/.exec(text);
+    if (last == null || low == null) return null;
+    let chgPct = pctM ? Math.abs(parseFloat(pctM[1])) : null;
+    if (chgPct != null && prev != null && last < prev) chgPct = -chgPct;
+    if (chgPct == null && prev) chgPct = +(((last - prev) / prev) * 100).toFixed(2);
+    return { last, low, high, prev, chgPct };
+  } catch (e) { return null; }
+}
+// 期交所「期貨每日交易行情」下載(Big5 CSV),取最近交易日、交易時段「一般」(日盤)、最近月份那一列
+async function fetchTaifexDayBar(commodity) {
+  try {
+    const end = new Date();
+    const fmt = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(d).replace(/-/g, '/');
+    const body = `down_type=1&commodity_id=${commodity}&commodity_id2=&queryStartDate=${encodeURIComponent(fmt(new Date(end.getTime() - 7 * 86400000)))}&queryEndDate=${encodeURIComponent(fmt(end))}`;
+    const r = await fetch('https://www.taifex.com.tw/cht/3/futDataDown', { method: 'POST', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return null;
+    const lines = iconv.decode(Buffer.from(await r.arrayBuffer()), 'big5').split(/\r?\n/).filter((l) => l.trim());
+    if (lines.length < 2) return null;
+    const hdr = lines[0].split(',').map((x) => x.trim());
+    const ix = {}; for (const k of ['交易日期', '到期月份(週別)', '最低價', '交易時段']) ix[k] = hdr.indexOf(k);
+    if (Object.values(ix).some((v) => v < 0)) return null;
+    const rows = [];
+    for (const l of lines.slice(1)) {
+      const c = l.split(',').map((x) => x.trim());
+      if (c.length <= ix['交易時段'] || c[ix['交易時段']] !== '一般') continue;
+      const mo = c[ix['到期月份(週別)']]; if (!/^\d{6}$/.test(mo)) continue;
+      const lo = parseFloat(String(c[ix['最低價']]).replace(/,/g, ''));
+      if (!isFinite(lo)) continue;
+      rows.push({ date: c[ix['交易日期']], month: mo, low: lo });
+    }
+    if (!rows.length) return null;
+    const lastDate = rows.map((x) => x.date).sort().pop();
+    return rows.filter((x) => x.date === lastDate).sort((a, b) => a.month.localeCompare(b.month))[0];
+  } catch (e) { return null; }
+}
+let overnightCache = { at: 0, data: null };
+app.get('/api/overnight', async (req, res) => {
+  if (overnightCache.data && Date.now() - overnightCache.at < 10 * 60 * 1000) return res.json(overnightCache.data);
+  const [sox, nvda, amd, avgo, tsm, txNight, cdfNight, txDay, cdfDay] = await Promise.all([
+    fetchYahooDaily('^SOX'), fetchYahooDaily('NVDA'), fetchYahooDaily('AMD'), fetchYahooDaily('AVGO'), fetchYahooDaily('TSM'),
+    fetchYahooFutureNight('WTX%26'), fetchYahooFutureNight('WCDF%26'), fetchTaifexDayBar('TX'), fetchTaifexDayBar('CDF'),
+  ]);
+  const chips = [['輝達', nvda], ['超微', amd], ['博通', avgo], ['台積電ADR', tsm]].filter(([, v]) => v).map(([name, v]) => ({ name, chgPct: v.chgPct }));
+  const data = { sox, chips, txNight, cdfNight, txDay, cdfDay, fetchedAt: new Date().toISOString() };
+  overnightCache = { at: Date.now(), data };
+  return res.json(data);
 });
 
 app.listen(PORT, () => {

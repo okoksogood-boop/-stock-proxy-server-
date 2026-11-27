@@ -19,7 +19,8 @@
 <div id="root"></div>
 
 <script type="text/babel">
-// 網頁版版本:2026-11-28-B(新增🚦大盤風險狀態(可追/優質・可進場依大盤改寫顯示)、🎯最終行動、🧭方向儀表,與每日報表同一套邏輯;AI 分析不可比最終行動更積極)
+// 網頁版版本:2026-11-28-C(新增🌙美股夜間風險預警(⛔時個股改等開盤確認)、📐葛蘭碧八大法則、🐋籌碼動向、🏦券商分點,與每日報表同一套邏輯,只顯示不列入評分)
+// 前一版:2026-11-28-B(新增🚦大盤風險狀態(可追/優質・可進場依大盤改寫顯示)、🎯最終行動、🧭方向儀表,與每日報表同一套邏輯;AI 分析不可比最終行動更積極)
 // 前一版:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
 // 前一版:2026-10-29(新增「⚡當沖參考」:能否當沖、依波動度的認賠價、成交值是否適合、波幅、來回成本、當沖比率、漲跌停提醒,與每日股票趨勢報表 2026-10-29-E 同一套邏輯;修正當沖成交值排名讀錯欄位名稱而從未顯示的問題)
 // 前一版:2026-10-05(「明日推測」改稱「下次推測」,與每日報表一致;選股分/時機分加上10分制換算;新增三大法人同步買超/賣超提醒;與每日股票趨勢報表 2026-09-30-T 同步:上櫃籌碼、借券與融資融券單位、買賣超0顯示持平、
@@ -1100,6 +1101,7 @@ function applyMarketRiskToChase(chase, state) {
   if (state === '重挫') return { text: '⛔等大盤止跌(原判定:可追)', changed: true };
   if (state === '止跌') return { text: '可追・只宜分批(大盤剛止跌)', changed: true };
   if (state === '修正') return { text: '等拉回(大盤修正中,原判定:可追)', changed: true };
+  if (state === '夜間預警') return { text: '⏸️等開盤確認(美股夜間重挫,原判定:可追)', changed: true };
   return { text: chase, changed: false };
 }
 function applyMarketRiskToQuadrant(key, state) {
@@ -1107,12 +1109,14 @@ function applyMarketRiskToQuadrant(key, state) {
   if (state === '重挫') return { text: '⛔等大盤止跌(原判定:優質・可進場)', changed: true };
   if (state === '止跌') return { text: '優質・可進場(大盤剛止跌,只宜分批)', changed: true };
   if (state === '修正') return { text: '優質・等拉回(大盤修正中,原判定:優質・可進場)', changed: true };
+  if (state === '夜間預警') return { text: '⏸️等開盤確認(美股夜間重挫,原判定:優質・可進場)', changed: true };
   return { text: key, changed: false };
 }
 // 🎯最終行動(與報表 Get-FinalActionText 同步;傳入的是已依大盤改寫過的文字)
-function computeFinalAction(state, quadrantText, chaseText) {
+function computeFinalAction(state, quadrantText, chaseText, overnightLevel = 0) {
   const q = quadrantText || '', ch = chaseText || '';
   if (state === '重挫') return { action: '⛔禁止新進場(等大盤止跌)', basis: '🚦大盤系統性重挫', tone: 'bad' };
+  if (overnightLevel >= 3) return { action: '⏸️等開盤確認', basis: '🌙美股夜間風險預警⛔', tone: 'warn' };
   if (/下跌中・接刀風險|風險極大/.test(ch)) return { action: '⚪觀察等待', basis: `可追狀態「${ch}」`, tone: 'neutral' };
   if (/優質・等拉回/.test(q) || /^等拉回/.test(ch)) return { action: '⏳等拉回', basis: /優質・等拉回/.test(q) ? '四象限優質・等拉回' : `可追狀態「${ch}」`, tone: 'warn' };
   if (/優質・可進場/.test(q) && !/原判定/.test(q) && /^可追/.test(ch)) return { action: `🔴可以評估進場${state === '止跌' || /只宜分批/.test(ch) ? '(大盤剛止跌,只宜分批)' : ''}`, basis: `四象限優質・可進場、可追狀態「${ch}」`, tone: 'good' };
@@ -1147,6 +1151,172 @@ function computeDirectionGauge({ techFlags, instToday, inst5, revYoY, rs, chase,
     line: `技術${sym[t]} 籌碼${sym[c]} 基本面${sym[f]} 強弱${sym[r]}|風險${risks.length ? `⚠️${risks.join('、')}` : '⚪無明顯風險'} → ${up}多${dn}空:${vIcon}${verdict}`,
   };
 }
+// ==================== 【2026-11-28-C】第 3 階段:📐葛蘭碧、🐋籌碼動向、🏦券商分點、🌙美股夜間風險 ====================
+// 都與每日報表同一套邏輯(Get-GranvilleSignal、Get-ChipFlowVerdict、Get-BrokerFlowLine、Get-OvernightRisk);
+// 只顯示,不列入選股分/時機分。門檻都照報表(使用者 11/21、11/23 指定或採用的值,大多未回測)
+
+// 📐葛蘭碧八大法則:均線用月線(20日);月線方向=今天比 5 天前高/低 0.3% 以上算上揚/下彎;第4、8條「離太遠」用乖離 ±10%
+function computeGranvilleSignal(closesIn, farPct = 10) {
+  const c = (closesIn || []).map(Number);
+  const n = c.length;
+  if (n < 35) return null;
+  const m = {};
+  for (let i = n - 15; i < n; i++) { let s = 0; for (let j = i - 19; j <= i; j++) s += c[j]; m[i] = s / 20; }
+  const L = n - 1;
+  const dir = (v) => (v > 0.3 ? 'up' : v < -0.3 ? 'down' : 'flat');
+  const sd = dir((m[L] - m[L - 5]) / m[L - 5] * 100);
+  const pd = dir((m[L - 5] - m[L - 10]) / m[L - 10] * 100);
+  const b = +((c[L] - m[L]) / m[L] * 100).toFixed(2);
+  let crossUp = false, crossDn = false;
+  for (let i = L - 2; i <= L; i++) {
+    if (c[i - 1] <= m[i - 1] && c[i] > m[i]) crossUp = true;
+    if (c[i - 1] >= m[i - 1] && c[i] < m[i]) crossDn = true;
+  }
+  const dev = []; for (let i = L - 4; i <= L; i++) dev.push((c[i] - m[i]) / m[i] * 100);
+  const mn = Math.min(...dev), mx = Math.max(...dev);
+  let rule = 0;
+  if (sd !== 'down' && b >= farPct) rule = 8;
+  else if (sd !== 'up' && b <= -farPct) rule = 4;
+  else if (crossUp && c[L] > m[L] && sd !== 'down') rule = pd === 'up' ? 2 : 1;
+  else if (crossDn && c[L] < m[L] && sd !== 'up') rule = pd === 'down' ? 6 : 5;
+  else if (sd === 'up' && mn >= 0 && mn <= 3 && c[L] > c[L - 1]) rule = 3;
+  else if (sd === 'down' && mx <= 0 && mx >= -3 && c[L] < c[L - 1]) rule = 7;
+  const dirText = { up: '上揚', down: '下彎', flat: '走平' }[sd];
+  const texts = {
+    1: '第1條:月線由下跌轉平或上揚、股價由下往上突破月線 → 🔴▲偏多(買進訊號)',
+    2: '第2條:月線上揚中、股價短暫跌破月線後又站回 → 🔴▲偏多(買進訊號)',
+    3: '第3條:月線上揚中、股價回測月線沒跌破又轉強 → 🔴▲偏多(買進訊號)',
+    4: `第4條:月線沒有上揚、股價跌離月線太遠(乖離 ≤ -${farPct}%) → ⚠️短線可能反彈(逆勢搶短風險高,不代表止跌)`,
+    5: '第5條:月線由上揚轉平或下彎、股價由上往下跌破月線 → 🟢▼偏空(賣出訊號)',
+    6: '第6條:月線下彎中、股價短暫站上月線後又跌破 → 🟢▼偏空(賣出訊號)',
+    7: '第7條:月線下彎中、股價反彈接近月線沒站上又轉弱 → 🟢▼偏空(賣出訊號)',
+    8: `第8條:股價漲離月線太遠(乖離 ≥ +${farPct}%) → ⚠️短線可能拉回(留意獲利了結)`,
+  };
+  const direction = [1, 2, 3].includes(rule) ? '偏多' : [5, 6, 7].includes(rule) ? '偏空' : rule === 4 ? '可能反彈' : rule === 8 ? '可能拉回' : '無';
+  return { rule, direction, maTrend: dirText, bias: b, text: `${rule ? texts[rule] : '目前不符合任何一條'}(月線${dirText}、乖離 ${b}%)` };
+}
+
+// 千張大戶週資料:網頁版只能存在這台裝置,查過兩個不同週才算得出「較上週」的變化
+function recordBigHolderHistory(code, bh) {
+  try {
+    if (!bh || bh.pct == null || !bh.date) return;
+    const key = 'tw_stock_bigholder_history';
+    const all = JSON.parse(localStorage.getItem(key) || '[]');
+    if (all.some((r) => r.code === code && r.date === bh.date)) return;
+    all.push({ code, date: String(bh.date), pct: +bh.pct, holders: bh.holders == null ? null : +bh.holders });
+    const trimmed = all.filter((r) => r.code !== code).concat(all.filter((r) => r.code === code).sort((a, b) => a.date.localeCompare(b.date)).slice(-12));
+    localStorage.setItem(key, JSON.stringify(trimmed));
+  } catch (e) { /* ignore */ }
+}
+function getBigHolderChange(code) {
+  try {
+    const rows = JSON.parse(localStorage.getItem('tw_stock_bigholder_history') || '[]').filter((r) => r.code === code).sort((a, b) => b.date.localeCompare(a.date));
+    if (rows.length < 2) return { pctChg: null, holderChg: null, weeks: rows.length };
+    const pctChg = +(rows[0].pct - rows[1].pct).toFixed(2);
+    const holderChg = rows[0].holders != null && rows[1].holders != null && rows[1].holders > 0 ? rows[0].holders - rows[1].holders : null;
+    return { pctChg, holderChg, weeks: rows.length, prevDate: rows[1].date };
+  } catch (e) { return { pctChg: null, holderChg: null, weeks: 0 }; }
+}
+
+// 🐋籌碼動向(推估,只顯示):大戶 ±0.3 百分點、連 3 日、20 日累計達日均量一半、總分 ±3(報表 11-23-P 的門檻,未回測)
+function computeChipFlowVerdict({ bigHolderChg, holderChg, foreign, trust, flow20Lots, avgVolLots, marginChg, shakeout }) {
+  let s = 0; const why = [];
+  if (bigHolderChg != null) {
+    if (bigHolderChg >= 0.3) { s += 2; why.push(`千張大戶一週 +${bigHolderChg} 百分點(+2)`); }
+    else if (bigHolderChg <= -0.3) { s -= 2; why.push(`千張大戶一週 ${bigHolderChg} 百分點(-2)`); }
+    if (holderChg != null && holderChg !== 0) {
+      if (bigHolderChg > 0 && holderChg < 0) { s += 1; why.push(`持股人數減少 ${Math.abs(holderChg)} 人,籌碼集中(+1)`); }
+      else if (bigHolderChg < 0 && holderChg > 0) { s -= 1; why.push(`持股人數增加 ${holderChg} 人,籌碼分散(-1)`); }
+    }
+  }
+  for (const [label, v] of [['外資', foreign], ['投信', trust]]) {
+    if (v && v.days >= 3) {
+      if (v.direction === '買超') { s += 1; why.push(`${label}連 ${v.days} 日買超(+1)`); }
+      else if (v.direction === '賣超') { s -= 1; why.push(`${label}連 ${v.days} 日賣超(-1)`); }
+    }
+  }
+  if (flow20Lots != null && avgVolLots > 0) {
+    const ratio = +(flow20Lots / avgVolLots).toFixed(2);
+    if (ratio >= 0.5) { s += 1; why.push(`法人 20 日累計買超 ${Math.round(flow20Lots)} 張(約 ${ratio} 天的成交量)(+1)`); }
+    else if (ratio <= -0.5) { s -= 1; why.push(`法人 20 日累計賣超 ${Math.abs(Math.round(flow20Lots))} 張(約 ${Math.abs(ratio)} 天的成交量)(-1)`); }
+  }
+  if (marginChg != null && bigHolderChg != null) {
+    if (marginChg < 0 && bigHolderChg > 0) { s += 1; why.push('融資減少、大戶增加:籌碼從散戶流向大戶(+1)'); }
+    else if (marginChg > 0 && bigHolderChg < 0) { s -= 1; why.push('融資增加、大戶減少:籌碼從大戶流向散戶(-1)'); }
+  }
+  if (shakeout === '疑似洗盤') { s += 1; why.push('急殺量沒放大、守住月線,型態像洗盤(+1)'); }
+  else if (shakeout === '疑似真出貨') { s -= 2; why.push('量放大跌破月線,型態像出貨(-2)'); }
+  const verdict = s >= 3 ? '🔴疑似建倉' : s <= -3 ? '🟢疑似減倉' : '⚪看不出明確方向';
+  return { score: s, verdict, reasons: why };
+}
+
+// 🏦券商分點一段文字(與報表 Get-BrokerFlowPartText 同步)
+function brokerFlowPartText(d, label, close) {
+  if (!d || d.failed) return `${label}:抓不到`;
+  const fmt = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toLocaleString('en-US')}`;
+  let t = label;
+  if (d.buyTotal != null && d.sellTotal != null) {
+    const net = d.buyTotal - d.sellTotal;
+    t += `前15大淨${net >= 0 ? '買超' : '賣超'} ${fmt(net)} 張(買超合計 ${d.buyTotal.toLocaleString('en-US')}/賣超合計 ${d.sellTotal.toLocaleString('en-US')})`;
+  }
+  if (d.buy && d.buy.length) t += `、買超第1 ${d.buy[0].name} ${fmt(d.buy[0].net)} 張`;
+  if (d.buyCost != null && d.sellCost != null) {
+    t += `、買超均價 ${d.buyCost}/賣超均價 ${d.sellCost}`;
+    if (close && d.buyCost > 0) { const pc = (close / d.buyCost - 1) * 100; t += `(現價 ${close},${pc >= 0 ? '高於' : '低於'}買超均價 ${Math.abs(+pc.toFixed(1))}%)`; }
+  }
+  return t;
+}
+function brokerNetLots(d) { return d && !d.failed && d.buyTotal != null && d.sellTotal != null ? d.buyTotal - d.sellTotal : null; }
+
+// 🌙美股夜間風險預警(與報表 Get-OvernightRisk 同步):費半跌 3%⚠️、5%🟠、7%⛔;輝達/超微/博通/台積電ADR 單日跌 5% 以上算重挫,
+//   3 檔以上=同步重挫(🟠)、2 檔(⚠️);台指期或台積電期貨夜盤最低跌破前一日日盤最低=夜盤破底(⚠️);費半跌 5% 以上+同步重挫+台指期夜盤破底=⛔
+function computeOvernightRisk(ov, dayDate, marketState) {
+  if (!ov) return null;
+  let lv = 0; const why = [], body = [];
+  const up = (x) => { if (x > lv) lv = x; };
+  const pf = (v) => `${v > 0 ? '+' : ''}${(+v).toFixed(2).replace(/\.?0+$/, '')}%`;
+  const sox = ov.sox;
+  // 美股最新報價早於台股上一個交易日收盤(13:30)= 已反映過,不列入
+  let stale = false;
+  try { if (sox && sox.marketTime && dayDate) stale = sox.marketTime * 1000 < new Date(`${dayDate}T13:30:00+08:00`).getTime(); } catch (e) { /* ignore */ }
+  if (stale) body.push({ bad: false, text: '美股最新報價早於台股上一個交易日收盤(已反映過),費半與半導體指標股不列入判斷' });
+  else if (sox && sox.chgPct != null) {
+    const s = +sox.chgPct;
+    let tag = '未達 3% 門檻';
+    if (s <= -7) { up(3); tag = '⛔跌幅 7% 以上'; } else if (s <= -5) { up(2); tag = '🟠跌幅 5% 以上'; } else if (s <= -3) { up(1); tag = '⚠️跌幅 3% 以上'; }
+    if (s <= -3) why.push(`費半 ${pf(s)}`);
+    body.push({ bad: s <= -3, text: `費城半導體 ${pf(s)}${sox.open ? '(盤中)' : ''}:${tag}` });
+  } else body.push({ bad: false, text: '費城半導體:資料取得失敗' });
+  let crash = 0;
+  if (!stale) {
+    const cs = (ov.chips || []).filter((x) => x && x.chgPct != null);
+    if (cs.length) {
+      crash = cs.filter((x) => x.chgPct <= -5).length;
+      if (crash >= 3) { up(2); why.push(`${crash} 檔半導體指標股同步重挫`); } else if (crash === 2) { up(1); why.push('2 檔半導體指標股重挫'); }
+      body.push({ bad: crash >= 2, text: `半導體指標股(單日跌 5% 以上算重挫,${cs.length} 檔中 ${crash} 檔):${cs.map((x) => `${x.name} ${pf(x.chgPct)}${x.chgPct <= -5 ? '⚠️' : ''}`).join('、')}` });
+    }
+  }
+  let txBreak = false;
+  for (const [name, nt, dy] of [['台指期', ov.txNight, ov.txDay], ['台積電期貨', ov.cdfNight, ov.cdfDay]]) {
+    if (!nt || nt.low == null || nt.last == null) { body.push({ bad: false, text: `${name}夜盤:資料取得失敗` }); continue; }
+    const nPct = nt.chgPct != null ? ` ${pf(nt.chgPct)}` : '';
+    if (!dy) { body.push({ bad: false, text: `${name}夜盤 ${nt.last}${nPct}、最低 ${nt.low};期交所日盤資料取得失敗,無法比對日盤低點` }); continue; }
+    const dd = String(dy.date || '').replace(/\//g, '-');
+    if (dayDate && dd !== dayDate) { body.push({ bad: false, text: `${name}夜盤 ${nt.last}${nPct}、最低 ${nt.low};期交所日盤資料還是 ${dy.date},跟加權資料日 ${dayDate} 不同,不比對` }); continue; }
+    const md = String(dy.date || '').slice(5);
+    if (nt.low < dy.low) {
+      up(1); why.push(`${name}夜盤破底`); if (name === '台指期') txBreak = true;
+      body.push({ bad: true, text: `${name}夜盤 ${nt.last}${nPct}、最低 ${nt.low},跌破 ${md} 日盤最低 ${dy.low}(低 ${Math.round(dy.low - nt.low)} 點)→ ⚠️夜盤破底${nt.last < dy.low ? ',目前仍在日盤低點下方' : ',目前已回到日盤低點上方'}` });
+    } else body.push({ bad: false, text: `${name}夜盤 ${nt.last}${nPct}、最低 ${nt.low},沒有跌破 ${md} 日盤最低 ${dy.low}` });
+  }
+  if (sox && sox.chgPct != null && !stale && sox.chgPct <= -5 && crash >= 3 && txBreak) up(3);
+  const icon = ['⚪—', '⚠️', '🟠', '⛔'][lv], label = ['未觸發', '注意', '警戒', '高度警戒'][lv];
+  const act = lv === 3 ? (marketState === '重挫' ? '🚦已是⛔系統性重挫,個股維持「等大盤止跌」' : '個股「可追/優質・可進場」先改成「⏸️等開盤確認」')
+    : lv === 2 ? '開盤恐大幅開低,不要開盤就追價或搶反彈,持股先確認建議停損價'
+    : lv === 1 ? '開盤可能偏弱,留意開盤後能不能守住前一日低點' : '美股與夜盤沒有達到預警門檻';
+  return { level: lv, icon, label, why, act, body, head: `🌙美股夜間風險預警:${icon}${label}${why.length ? `(${why.join('、')})` : ''}→${act}` };
+}
+
 // 法人近5日累計(網頁版只能用本機查詢紀錄;最近 5 筆要都落在 10 天內才算,不夠就不列入)
 function computeLocalInst5(code) {
   try {
@@ -1748,6 +1918,13 @@ async function fetchDisposition(code) {
 }
 
 // 全市場快照(用於當沖成交值排名計算),跟每日報表PowerShell版本同一份官方資料來源
+// 【2026-11-28-C】🏦券商分點、🌙美股夜間資料(伺服器 /api/broker、/api/overnight)
+async function fetchBroker(code) {
+  try { const res = await fetch(`${PROXY_BASE}/api/broker/${code}`, { signal: AbortSignal.timeout(30000) }); if (!res.ok) return null; return await res.json(); } catch (e) { return null; }
+}
+async function fetchOvernight() {
+  try { const res = await fetch(`${PROXY_BASE}/api/overnight`, { signal: AbortSignal.timeout(30000) }); if (!res.ok) return null; return await res.json(); } catch (e) { return null; }
+}
 async function fetchTwseSnapshot() {
   try {
     const res = await fetch(`${PROXY_BASE}/api/twse/snapshot`);
@@ -2347,9 +2524,10 @@ function StockAnalyzer() {
     }
     setLoading(true); setError(null); setResult(null);
 
-    const [data, marginData, dividend, disposition, flow, announcements, revenue, profitability, twseSnapshot, bigHolder, lending, balanceSheet, dividendHistory, macro, benchmarkData, intraday, foreignHolding, dayTradeOfficial] = await Promise.all([
+    const [data, marginData, dividend, disposition, flow, announcements, revenue, profitability, twseSnapshot, bigHolder, lending, balanceSheet, dividendHistory, macro, benchmarkData, intraday, foreignHolding, dayTradeOfficial, brokerData, overnightData] = await Promise.all([
       fetchStock(cleaned), fetchMargin(cleaned), fetchDividend(cleaned), fetchDisposition(cleaned), fetchInstitutional(cleaned), fetchAnnouncements(cleaned), fetchRevenue(cleaned), fetchProfitability(cleaned), fetchTwseSnapshot(),
       fetchBigHolder(cleaned), fetchLending(cleaned), fetchBalanceSheet(cleaned), fetchDividendHistory(cleaned), fetchMacro(), fetchStock('TWII'), fetchIntraday(cleaned), fetchForeignHolding(cleaned), fetchDayTrade(cleaned),
+      fetchBroker(cleaned), fetchOvernight(),
     ]);
     setLoading(false);
     if (!data) { setError(`查無「${trimmedInput}」的資料,請確認代號或名稱是否正確(中文名稱搜尋目前僅涵蓋上市股票)`); return; }
@@ -2417,12 +2595,18 @@ function StockAnalyzer() {
         marketRisk.limitDownNote = ldInfo && ldUse == null ? `(上市跌停家數是 ${ldInfo.date || '前一交易日'} 的資料,跟加權日期不同,這次不列入)` : '';
       }
     } catch (e) { console.warn('大盤風險判斷失敗,已略過:', e); marketRisk = null; }
+    // 【2026-11-28-C】🌙美股夜間風險(資料日用加權最新一根K棒的日期)
+    let overnightRisk = null;
+    try { overnightRisk = computeOvernightRisk(overnightData, marketRisk ? marketRisk.twiiDate : null, marketRisk ? marketRisk.state : ''); } catch (e) { console.warn('夜間風險判斷失敗,已略過:', e); overnightRisk = null; }
     try {
       const st = marketRisk ? marketRisk.state : '';
+      const ovLv = overnightRisk ? overnightRisk.level : 0;
+      // 🌙⛔而🚦還不是⛔時,個股先改「等開盤確認」(與報表一致)
+      const labelState = ovLv >= 3 && st !== '重挫' ? '夜間預警' : st;
       const chaseRaw = computeChaseStatus(analysis.biasInfo ? analysis.biasInfo.bias : null, analysis.rsi);
-      const chaseAdj = applyMarketRiskToChase(chaseRaw, st);
-      const quadAdj = quadrantInfo ? applyMarketRiskToQuadrant(quadrantInfo.key, st) : { text: '', changed: false };
-      const finalAction = computeFinalAction(st, quadAdj.text, chaseAdj.text);
+      const chaseAdj = applyMarketRiskToChase(chaseRaw, labelState);
+      const quadAdj = quadrantInfo ? applyMarketRiskToQuadrant(quadrantInfo.key, labelState) : { text: '', changed: false };
+      const finalAction = computeFinalAction(st, quadAdj.text, chaseAdj.text, ovLv);
       const gauge = computeDirectionGauge({
         techFlags: [
           analysis.ma5 != null && analysis.ma20 != null ? analysis.ma5 > analysis.ma20 : null,
@@ -2439,6 +2623,29 @@ function StockAnalyzer() {
       });
       decision = { chaseRaw, chaseAdj, quadAdj, finalAction, gauge };
     } catch (e) { console.warn('最終行動/方向儀表計算失敗,已略過:', e); decision = null; }
+    // 【2026-11-28-C】📐葛蘭碧、🐋籌碼動向、🏦券商分點(只顯示,不列入評分)
+    let granville = null, chipFlow = null, brokerLine = null;
+    try { granville = computeGranvilleSignal(adjForExtra.closes); } catch (e) { granville = null; }
+    let bhChange = { pctChg: null, holderChg: null, weeks: 0 };
+    try {
+      recordBigHolderHistory(cleaned, bigHolder);
+      bhChange = getBigHolderChange(cleaned);
+      const vols = (data.volumes || []).slice(-20).filter((v) => v);
+      const avgVolLots = vols.length >= 20 ? vols.reduce((a, b) => a + b, 0) / vols.length / 1000 : 0;
+      chipFlow = computeChipFlowVerdict({
+        bigHolderChg: bhChange.pctChg, holderChg: bhChange.holderChg, foreign: foreignStreak, trust: trustStreak,
+        flow20Lots: localFlow20.value != null ? localFlow20.value / 1000 : null, avgVolLots,
+        marginChg: marginData ? marginData.marginChange : null, shakeout: analysis.shakeoutSignal ? analysis.shakeoutSignal.type : '',
+      });
+      chipFlow.bhWeeks = bhChange.weeks; chipFlow.flowDays = localFlow20.days;
+    } catch (e) { console.warn('籌碼動向計算失敗,已略過:', e); chipFlow = null; }
+    try {
+      if (brokerData && ((brokerData.d1 && !brokerData.d1.failed) || (brokerData.d5 && !brokerData.d5.failed))) {
+        const px = data.liveQuote != null ? data.liveQuote : data.closes[data.closes.length - 1];
+        const src = [...new Set([brokerData.d1, brokerData.d5].filter((d) => d && !d.failed).map((d) => d.source))].join('/');
+        brokerLine = { date: brokerData.d1 && !brokerData.d1.failed ? brokerData.d1.date : '', p1: brokerFlowPartText(brokerData.d1, '1日', +(+px).toFixed(2)), p5: brokerFlowPartText(brokerData.d5, '5日', +(+px).toFixed(2)), net1: brokerNetLots(brokerData.d1), net5: brokerNetLots(brokerData.d5), src };
+      } else brokerLine = { failed: true };
+    } catch (e) { brokerLine = null; }
     const volumeConcentrationInfo = computeVolumeConcentration(adjForExtra.closes, data.volumes, lastPriceForExtra);
     const priceMilestoneInfo = computePriceMilestone(adjForExtra.closes);
     // 中文名稱查詢:優先用上市快照,查不到再嘗試上櫃備援查詢(與報表系統邏輯一致)
@@ -2457,6 +2664,7 @@ function StockAnalyzer() {
       bigHolder, lending, balanceSheet, dividendHistory, macro, relativeStrengthInfo,
       supportResistanceInfo, volumeConcentrationInfo, priceMilestoneInfo, intraday, quadrantInfo, pricePatterns,
       foreignReversal, foreignHolding, foreignHoldingChange, marketRisk, decision,
+      overnightRisk, granville, chipFlow, brokerLine,
     };
     setResult(fullResult);
     setUpdatedAt(new Date());
@@ -2483,6 +2691,10 @@ function StockAnalyzer() {
       contextParts.push(`🎯最終行動:${decision.finalAction.action}(依據:${decision.finalAction.basis});你的分析不可寫出比這個更積極的建議${marketRisk && marketRisk.state === '重挫' ? ',大盤系統性重挫時不可寫可進場、可追、建議買進,只能寫等大盤止跌' : ''}`);
       contextParts.push(`🧭方向儀表:${decision.gauge.line}`);
     }
+    if (overnightRisk) contextParts.push(`${overnightRisk.head}`);
+    if (granville) contextParts.push(`📐葛蘭碧八大法則(只顯示,不列入評分;大盤風險與最終行動優先):${granville.text}`);
+    if (chipFlow) contextParts.push(`🐋籌碼動向(推估,不是確認):${chipFlow.verdict}(分數${chipFlow.score})${chipFlow.reasons.length ? ':' + chipFlow.reasons.join('、') : ''}`);
+    if (brokerLine && !brokerLine.failed) contextParts.push(`🏦券商分點(只顯示):${brokerLine.p1};${brokerLine.p5}`);
     if (fullResult.ma5 && fullResult.ma20) contextParts.push(`MA5=${fullResult.ma5.toFixed(2)}, MA20=${fullResult.ma20.toFixed(2)}`);
     if (fullResult.kd) contextParts.push(`KD: K=${fullResult.kd.K}, D=${fullResult.kd.D}`);
     if (fullResult.rsi != null) contextParts.push(`RSI(14)=${fullResult.rsi}`);
@@ -2936,6 +3148,17 @@ function StockAnalyzer() {
                   {result.marketRisk.limitDownNote && <div style={{ color: COLORS.textMuted, fontSize: 11 }}>{result.marketRisk.limitDownNote}</div>}
                 </div>
               )}
+              {result.overnightRisk && (
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: result.overnightRisk.level >= 3 ? COLORS.down : result.overnightRisk.level >= 1 ? COLORS.orange : COLORS.textSecondary }}>
+                    🌙美股夜間風險預警:{result.overnightRisk.icon}{result.overnightRisk.label}{result.overnightRisk.why.length ? `(${result.overnightRisk.why.join('、')})` : ''}
+                  </div>
+                  <div style={{ color: COLORS.textSecondary }}>→{result.overnightRisk.act}</div>
+                  {result.overnightRisk.body.map((b, i) => (
+                    <div key={i} style={{ color: b.bad ? COLORS.down : COLORS.textMuted, fontSize: 12 }}>{b.bad ? '🟢▼' : '⚪—'} {b.text}</div>
+                  ))}
+                </div>
+              )}
               {result.decision && (
                 <div style={{ marginTop: result.marketRisk ? 6 : 0 }}>
                   <div style={{ fontWeight: 700, fontSize: 14, color: ({ good: COLORS.up, bad: COLORS.down, warn: COLORS.orange })[result.decision.finalAction.tone] || COLORS.textPrimary }}>
@@ -2955,6 +3178,43 @@ function StockAnalyzer() {
                 </div>
               )}
               <div style={{ color: COLORS.textMuted, fontSize: 11, marginTop: 4 }}>與每日報表同一套邏輯,只改顯示、不改選股分/時機分;籌碼「近5日」只用這台裝置查過的紀錄,不足 5 天時只看當日。非投資建議</div>
+            </div>
+          )}
+          {(result.granville || result.chipFlow || result.brokerLine) && (
+            <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 8, background: 'rgba(255,255,255,0.04)', border: `1px solid ${COLORS.border}`, fontSize: 13, lineHeight: 1.7 }}>
+              {result.granville && (
+                <div>
+                  <span style={{ fontWeight: 700, color: COLORS.textSecondary }}>📐葛蘭碧八大法則:</span>
+                  <span style={{ color: result.granville.direction === '偏多' ? COLORS.up : result.granville.direction === '偏空' ? COLORS.down : result.granville.rule ? COLORS.orange : COLORS.textMuted }}>{result.granville.text}</span>
+                </div>
+              )}
+              {result.chipFlow && (
+                <div style={{ marginTop: 4 }}>
+                  <span style={{ fontWeight: 700, color: COLORS.textSecondary }}>🐋籌碼動向(推估):</span>
+                  <span style={{ fontWeight: 700, color: /建倉/.test(result.chipFlow.verdict) ? COLORS.up : /減倉/.test(result.chipFlow.verdict) ? COLORS.down : COLORS.textMuted }}>{result.chipFlow.verdict}</span>
+                  <span style={{ color: COLORS.textSecondary }}>(分數 {result.chipFlow.score > 0 ? '+' : ''}{result.chipFlow.score}){result.chipFlow.reasons.length ? ':' + result.chipFlow.reasons.join('、') : ':目前沒有明顯的籌碼訊號'}</span>
+                  {(result.chipFlow.bhWeeks < 2 || result.chipFlow.flowDays < 15) && (
+                    <div style={{ color: COLORS.textMuted, fontSize: 11 }}>
+                      {result.chipFlow.bhWeeks < 2 && '千張大戶要這台裝置查過兩個不同週才算得出週變化;'}
+                      {result.chipFlow.flowDays < 15 && `法人 20 日累計要本機有 15 天以上紀錄(目前 ${result.chipFlow.flowDays} 天),所以這兩項暫不列入,可能跟每日報表不同`}
+                    </div>
+                  )}
+                </div>
+              )}
+              {result.brokerLine && (
+                <div style={{ marginTop: 4 }}>
+                  <span style={{ fontWeight: 700, color: COLORS.textSecondary }}>🏦券商分點{result.brokerLine.date ? `(資料日 ${result.brokerLine.date})` : ''}:</span>
+                  {result.brokerLine.failed ? <span style={{ color: COLORS.textMuted }}>抓不到(券商網站沒回應或擋住伺服器)</span> : (
+                    <span>
+                      <span style={{ color: result.brokerLine.net1 > 0 ? COLORS.up : result.brokerLine.net1 < 0 ? COLORS.down : COLORS.textSecondary }}>{result.brokerLine.p1}</span>
+                      <span style={{ color: COLORS.textMuted }}>;</span>
+                      <span style={{ color: result.brokerLine.net5 > 0 ? COLORS.up : result.brokerLine.net5 < 0 ? COLORS.down : COLORS.textSecondary }}>{result.brokerLine.p5}</span>
+                      <span style={{ color: COLORS.textMuted, fontSize: 11 }}>。※只算前15大買超與前15大賣超分點;來源 {result.brokerLine.src}DJ</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              <div style={{ color: COLORS.textMuted, fontSize: 11, marginTop: 4 }}>以上只顯示,不列入選股分/時機分;🐋是從結果推估,不是確認;大盤風險與🎯最終行動優先。非投資建議</div>
             </div>
           )}
           {result.dayTradeInfo && (
