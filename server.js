@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-10-31(AI分析改成 3～4 句、句與句用「｜」分隔、每句開頭放方向符號,給網頁個股「AI分析」格依語氣上色)
+// 版本:2026-11-28-A(管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取,不再寫死在程式碼)
+// 前一版:2026-10-31(AI分析改成 3～4 句、句與句用「｜」分隔、每句開頭放方向符號,給網頁個股「AI分析」格依語氣上色)
 // 前一版:2026-10-29(新增 /api/daytrade/:code 證交所當日沖銷交易標的TWTB4U,給網頁個股「⚡當沖參考」判斷能否當沖與當沖比率;與每日股票趨勢報表 2026-10-29-E 同一套邏輯)
 // 前一版:2026-10-11(三個AI功能改用 Gemini Flash-Lite 優先、Groq 備援;需在Render設定 GEMINI_API_KEY)
 // 前一版:2026-10-07(外資專屬功能四項與每日股票趨勢報表 2026-10-06-D 同步:新增
@@ -144,8 +145,13 @@ function parseAIJson(text) {
 // ---------- 搜尋記錄(存在記憶體中,伺服器重啟/休眠喚醒會清空,免費方案無永久硬碟) ----------
 const searchLogs = [];
 const MAX_LOGS = 500;
-const ADMIN_USER = '1111';
-const ADMIN_PASS = '5168';
+// 【2026-11-28-A】管理員帳密改從 Render 後台 Environment 讀取(ADMIN_USER、ADMIN_PASS),程式碼裡不再寫死
+// (這個 repo 是 Public,寫在程式裡等於公開;使用者規則:金鑰、密碼一律不可寫死在程式碼裡)。沒設定時管理員功能關閉
+const ADMIN_USER = process.env.ADMIN_USER || null;
+const ADMIN_PASS = process.env.ADMIN_PASS || null;
+if (!ADMIN_USER || !ADMIN_PASS) {
+  console.warn('⚠️ 尚未設定 ADMIN_USER / ADMIN_PASS 環境變數,查看搜尋紀錄的管理員功能已關閉(請至Render後台Environment分頁設定)。');
+}
 
 // ---------- 健康檢查(確認伺服器有正常運作) ----------
 app.get('/health', (req, res) => {
@@ -172,6 +178,9 @@ app.post('/api/log-search', (req, res) => {
 // ---------- 查看搜尋記錄(僅限登入者使用,需帶帳號密碼驗證) ----------
 app.get('/api/admin/logs', (req, res) => {
   const { user, pass } = req.query;
+  if (!ADMIN_USER || !ADMIN_PASS) {
+    return res.status(503).json({ error: '管理員功能尚未設定(請在 Render 後台 Environment 設定 ADMIN_USER、ADMIN_PASS)' });
+  }
   if (user !== ADMIN_USER || pass !== ADMIN_PASS) {
     return res.status(401).json({ error: '帳號或密碼錯誤' });
   }

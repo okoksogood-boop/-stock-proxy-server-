@@ -19,7 +19,8 @@
 <div id="root"></div>
 
 <script type="text/babel">
-// 網頁版版本:2026-10-29(新增「⚡當沖參考」:能否當沖、依波動度的認賠價、成交值是否適合、波幅、來回成本、當沖比率、漲跌停提醒,與每日股票趨勢報表 2026-10-29-E 同一套邏輯;修正當沖成交值排名讀錯欄位名稱而從未顯示的問題)
+// 網頁版版本:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
+// 前一版:2026-10-29(新增「⚡當沖參考」:能否當沖、依波動度的認賠價、成交值是否適合、波幅、來回成本、當沖比率、漲跌停提醒,與每日股票趨勢報表 2026-10-29-E 同一套邏輯;修正當沖成交值排名讀錯欄位名稱而從未顯示的問題)
 // 前一版:2026-10-05(「明日推測」改稱「下次推測」,與每日報表一致;選股分/時機分加上10分制換算;新增三大法人同步買超/賣超提醒;與每日股票趨勢報表 2026-09-30-T 同步:上櫃籌碼、借券與融資融券單位、買賣超0顯示持平、
 // 資料不完整寫出缺項、短中期訊號不再顯示(—/—)、AI用詞自檢;AI設定與JSON修補在 server.js;
 // 🆕2026-10-05:短中期訊號綜合判讀補上「考慮」與「風險極大」兩個分支,原本可追狀態五級化時漏同步,
@@ -1267,9 +1268,26 @@ async function logSearch(code, isGuest) {
   } catch (e) { /* 記錄失敗不影響主功能 */ }
 }
 
+// 【2026-11-28-A】帳密不再寫死在網頁裡(原本任何人看網頁原始碼都看得到);登入時把輸入的帳密送到伺服器驗證,
+//   對了才存在這台手機/電腦的瀏覽器裡,之後查看搜尋紀錄用同一組
+function getAdminAuth() {
+  try { return JSON.parse(localStorage.getItem('tw_stock_admin_auth') || 'null'); } catch (e) { return null; }
+}
+async function verifyAdminLogin(user, pass) {
+  try {
+    const res = await fetch(`${PROXY_BASE}/api/admin/logs?user=${encodeURIComponent(user)}&pass=${encodeURIComponent(pass)}`);
+    if (res.ok) return 'ok';
+    if (res.status === 503) return 'notset';
+    return 'bad';
+  } catch (e) {
+    return 'neterr';
+  }
+}
 async function fetchAdminLogs() {
   try {
-    const res = await fetch(`${PROXY_BASE}/api/admin/logs?user=${VALID_USERNAME}&pass=${VALID_PASSWORD}`);
+    const a = getAdminAuth();
+    if (!a) return null;
+    const res = await fetch(`${PROXY_BASE}/api/admin/logs?user=${encodeURIComponent(a.u)}&pass=${encodeURIComponent(a.p)}`);
     if (!res.ok) return null;
     return await res.json();
   } catch (e) {
@@ -2039,8 +2057,6 @@ function InfoLine({ label, children, color }) {
   );
 }
 
-const VALID_USERNAME = '1111';
-const VALID_PASSWORD = '5168';
 const GUEST_SEARCH_LIMIT = 10;
 const GUEST_ASK_LIMIT = 5;
 
@@ -2050,12 +2066,19 @@ function LoginBadge({ isLoggedIn, onLogin, onLogout, guestCount, onShowLogs }) {
   const [pass, setPass] = useState('');
   const [loginError, setLoginError] = useState('');
 
-  const submit = () => {
-    if (user === VALID_USERNAME && pass === VALID_PASSWORD) {
+  const submit = async () => {
+    setLoginError('驗證中…(伺服器休眠時約要等 20~30 秒)');
+    const r = await verifyAdminLogin(user, pass);
+    if (r === 'ok') {
+      try { localStorage.setItem('tw_stock_admin_auth', JSON.stringify({ u: user, p: pass })); } catch (e) { /* ignore */ }
       onLogin();
       setShowForm(false);
       setLoginError('');
       setUser(''); setPass('');
+    } else if (r === 'notset') {
+      setLoginError('伺服器還沒設定管理員帳密(Render 後台 Environment 的 ADMIN_USER、ADMIN_PASS)');
+    } else if (r === 'neterr') {
+      setLoginError('連不到伺服器,請稍後再試');
     } else {
       setLoginError('帳號或密碼錯誤');
     }
@@ -2156,7 +2179,7 @@ function StockAnalyzer() {
   };
   const handleLogout = () => {
     setIsLoggedIn(false);
-    try { localStorage.setItem('tw_stock_logged_in', 'false'); } catch (e) { /* ignore */ }
+    try { localStorage.setItem('tw_stock_logged_in', 'false'); localStorage.removeItem('tw_stock_admin_auth'); } catch (e) { /* ignore */ }
   };
 
   useEffect(() => {
@@ -2429,6 +2452,12 @@ function StockAnalyzer() {
         </div>
         <div style={{ color: COLORS.up, fontSize: 12, fontWeight: 700, marginTop: 4 }}>
           僅提供製作者本人使用,其他人投資風險概不負責!
+        </div>
+        {/* 【2026-11-28-A】連到手機網頁(景淵報表)的 SI 分析;SI 有加密,要密碼才看得到,這裡只放連結不放內容(使用者 11/28 選) */}
+        <div style={{ marginTop: 6, fontSize: 13 }}>
+          <a href="https://okoksogood-boop.github.io/stock-report/si.html" target="_blank" rel="noopener" style={{ color: COLORS.blue, textDecoration: 'none' }}>🧠 看 SI 分析(要密碼)</a>
+          <span style={{ color: COLORS.textMuted }}> ｜ </span>
+          <a href="https://okoksogood-boop.github.io/stock-report/" target="_blank" rel="noopener" style={{ color: COLORS.blue, textDecoration: 'none' }}>📊 景淵報表</a>
         </div>
       </div>
 
