@@ -19,7 +19,8 @@
 <div id="root"></div>
 
 <script type="text/babel">
-// 網頁版版本:2026-11-28-C(新增🌙美股夜間風險預警(⛔時個股改等開盤確認)、📐葛蘭碧八大法則、🐋籌碼動向、🏦券商分點,與每日報表同一套邏輯,只顯示不列入評分)
+// 網頁版版本:2026-11-28-E(🚦的上市跌停家數改用證交所每日收盤行情,修正 11/28 跟每日報表判斷不同:報表⛔、網頁🟡)
+// 前一版:2026-11-28-C(新增🌙美股夜間風險預警(⛔時個股改等開盤確認)、📐葛蘭碧八大法則、🐋籌碼動向、🏦券商分點,與每日報表同一套邏輯,只顯示不列入評分)
 // 前一版:2026-11-28-B(新增🚦大盤風險狀態(可追/優質・可進場依大盤改寫顯示)、🎯最終行動、🧭方向儀表,與每日報表同一套邏輯;AI 分析不可比最終行動更積極)
 // 前一版:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
 // 前一版:2026-10-29(新增「⚡當沖參考」:能否當沖、依波動度的認賠價、成交值是否適合、波幅、來回成本、當沖比率、漲跌停提醒,與每日股票趨勢報表 2026-10-29-E 同一套邏輯;修正當沖成交值排名讀錯欄位名稱而從未顯示的問題)
@@ -1925,6 +1926,9 @@ async function fetchBroker(code) {
 async function fetchOvernight() {
   try { const res = await fetch(`${PROXY_BASE}/api/overnight`, { signal: AbortSignal.timeout(30000) }); if (!res.ok) return null; return await res.json(); } catch (e) { return null; }
 }
+async function fetchLimitDown() {
+  try { const res = await fetch(`${PROXY_BASE}/api/twse/limitdown`, { signal: AbortSignal.timeout(30000) }); if (!res.ok) return null; const j = await res.json(); return j && j.date && j.count != null ? j : null; } catch (e) { return null; }
+}
 async function fetchTwseSnapshot() {
   try {
     const res = await fetch(`${PROXY_BASE}/api/twse/snapshot`);
@@ -2524,10 +2528,10 @@ function StockAnalyzer() {
     }
     setLoading(true); setError(null); setResult(null);
 
-    const [data, marginData, dividend, disposition, flow, announcements, revenue, profitability, twseSnapshot, bigHolder, lending, balanceSheet, dividendHistory, macro, benchmarkData, intraday, foreignHolding, dayTradeOfficial, brokerData, overnightData] = await Promise.all([
+    const [data, marginData, dividend, disposition, flow, announcements, revenue, profitability, twseSnapshot, bigHolder, lending, balanceSheet, dividendHistory, macro, benchmarkData, intraday, foreignHolding, dayTradeOfficial, brokerData, overnightData, limitDownOfficial] = await Promise.all([
       fetchStock(cleaned), fetchMargin(cleaned), fetchDividend(cleaned), fetchDisposition(cleaned), fetchInstitutional(cleaned), fetchAnnouncements(cleaned), fetchRevenue(cleaned), fetchProfitability(cleaned), fetchTwseSnapshot(),
       fetchBigHolder(cleaned), fetchLending(cleaned), fetchBalanceSheet(cleaned), fetchDividendHistory(cleaned), fetchMacro(), fetchStock('TWII'), fetchIntraday(cleaned), fetchForeignHolding(cleaned), fetchDayTrade(cleaned),
-      fetchBroker(cleaned), fetchOvernight(),
+      fetchBroker(cleaned), fetchOvernight(), fetchLimitDown(),
     ]);
     setLoading(false);
     if (!data) { setError(`查無「${trimmedInput}」的資料,請確認代號或名稱是否正確(中文名稱搜尋目前僅涵蓋上市股票)`); return; }
@@ -2584,7 +2588,9 @@ function StockAnalyzer() {
     // 【2026-11-28-B】🚦大盤風險、🎯最終行動、🧭方向儀表(任何錯誤只讓這一塊消失,不影響整次查詢)
     let marketRisk = null, decision = null;
     try {
-      const ldInfo = computeLimitDownInfo(twseSnapshot);
+      // 【2026-11-28-E】跌停家數優先用證交所每日收盤行情(收盤後就更新);OpenAPI 快照常常隔天還是舊的
+      const ldSnap = computeLimitDownInfo(twseSnapshot);
+      const ldInfo = limitDownOfficial ? { count: limitDownOfficial.count, date: limitDownOfficial.date } : ldSnap;
       let twiiDate = null;
       try { if (benchmarkData && benchmarkData.timestamps && benchmarkData.timestamps.length) twiiDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date(benchmarkData.timestamps[benchmarkData.timestamps.length - 1] * 1000)); } catch (e) { /* ignore */ }
       // 跌停家數只在「證交所快照日期」跟加權最新一根K棒同一天時才用(盤中加權是今天、快照還是昨天,混用會誤判)

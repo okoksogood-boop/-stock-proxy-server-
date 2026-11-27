@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-11-28-D(TWII 少最近一根K棒時用 meta 收盤補上;期交所日盤改依序抓)
+// 版本:2026-11-28-E(新增 /api/twse/limitdown 上市跌停家數,用證交所每日收盤行情,比 OpenAPI 快更新)
+// 前版:2026-11-28-D(TWII 少最近一根K棒時用 meta 收盤補上;期交所日盤改依序抓)
 // 前版:2026-11-28-C(新增 /api/broker 券商分點、/api/overnight 美股夜間風險資料;前版 11-28-A 管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取)
 // 前一版:2026-10-31(AI分析改成 3～4 句、句與句用「｜」分隔、每句開頭放方向符號,給網頁個股「AI分析」格依語氣上色)
 // 前一版:2026-10-29(新增 /api/daytrade/:code 證交所當日沖銷交易標的TWTB4U,給網頁個股「⚡當沖參考」判斷能否當沖與當沖比率;與每日股票趨勢報表 2026-10-29-E 同一套邏輯)
@@ -1366,6 +1367,46 @@ app.get('/api/intraday/:code', async (req, res) => {
     }
   }
   return res.status(404).json({ error: `查無「${code}」的盤中資料` });
+});
+
+// 【2026-11-28-E】上市跌停家數:證交所網站「每日收盤行情」(MI_INDEX,全部不含權證),收盤後就更新;
+//   OpenAPI 的 STOCK_DAY_ALL 常常隔天還停在前一個交易日(11/28 實測還是 11/26),🚦就少了跌停家數。
+//   解析與報表 ConvertFrom-TwseMiIndexJson 相同(欄位依名稱對應);跌停判斷與 Get-MarketBreadth 相同(四位數普通股、跌幅 ≤ -9.5%)
+let limitDownCache = { at: 0, data: null };
+app.get('/api/twse/limitdown', async (req, res) => {
+  if (limitDownCache.data && Date.now() - limitDownCache.at < 30 * 60 * 1000) return res.json(limitDownCache.data);
+  try {
+    const r = await fetch('https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=ALLBUT0999', { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) return res.json({ error: `HTTP ${r.status}` });
+    const j = await r.json();
+    if (!j || String(j.stat) !== 'OK') return res.json({ error: `stat=${j && j.stat}` });
+    let fields = null, data = null;
+    for (const tb of j.tables || []) { if (tb && Array.isArray(tb.fields) && String(tb.fields[0]) === '證券代號' && Array.isArray(tb.data)) { fields = tb.fields; data = tb.data; break; } }
+    if (!fields) { for (const k of Object.keys(j)) { const m = /^fields(\d+)$/.exec(k); if (m && Array.isArray(j[k]) && String(j[k][0]) === '證券代號' && Array.isArray(j[`data${m[1]}`])) { fields = j[k]; data = j[`data${m[1]}`]; break; } } }
+    if (!fields) return res.json({ error: '找不到每日收盤行情表' });
+    const ix = (n) => fields.indexOf(n);
+    const iCode = ix('證券代號'), iC = ix('收盤價'), iSign = ix('漲跌(+/-)'), iDiff = ix('漲跌價差');
+    if (iCode < 0 || iC < 0 || iDiff < 0) return res.json({ error: '欄位對不上' });
+    const num = (v) => { const x = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(x) ? x : null; };
+    let count = 0, total = 0;
+    for (const row of data) {
+      const code = String(row[iCode] || '').trim();
+      if (!/^[1-9]\d{3}$/.test(code)) continue;
+      const close = num(row[iC]); const diff = num(row[iDiff]);
+      if (!(close > 0) || diff == null) continue;
+      const sign = iSign >= 0 ? String(row[iSign] || '').replace(/<[^>]+>/g, '').trim() : '';
+      if (/X/.test(sign)) continue;
+      const chg = sign === '-' ? -Math.abs(diff) : sign === '+' ? Math.abs(diff) : 0;
+      const prev = close - chg;
+      if (prev <= 0) continue;
+      total++;
+      if ((chg / prev) * 100 <= -9.5) count++;
+    }
+    const dm = /^(\d{4})(\d{2})(\d{2})$/.exec(String(j.date || ''));
+    const out = { date: dm ? `${dm[1]}-${dm[2]}-${dm[3]}` : null, count, total };
+    if (total > 0) limitDownCache = { at: Date.now(), data: out };
+    return res.json(out);
+  } catch (e) { return res.json({ error: e.message }); }
 });
 
 // ==================== 【2026-11-28-C】第 3 階段:🏦券商分點、🌙美股夜間風險(與每日報表同一套解析) ====================
