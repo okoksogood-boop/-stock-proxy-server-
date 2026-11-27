@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-11-28-C(新增 /api/broker 券商分點、/api/overnight 美股夜間風險資料;前版 11-28-A 管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取)
+// 版本:2026-11-28-D(TWII 少最近一根K棒時用 meta 收盤補上;期交所日盤改依序抓)
+// 前版:2026-11-28-C(新增 /api/broker 券商分點、/api/overnight 美股夜間風險資料;前版 11-28-A 管理員帳密改從 Render 環境變數 ADMIN_USER/ADMIN_PASS 讀取)
 // 前一版:2026-10-31(AI分析改成 3～4 句、句與句用「｜」分隔、每句開頭放方向符號,給網頁個股「AI分析」格依語氣上色)
 // 前一版:2026-10-29(新增 /api/daytrade/:code 證交所當日沖銷交易標的TWTB4U,給網頁個股「⚡當沖參考」判斷能否當沖與當沖比率;與每日股票趨勢報表 2026-10-29-E 同一套邏輯)
 // 前一版:2026-10-11(三個AI功能改用 Gemini Flash-Lite 優先、Groq 備援;需在Render設定 GEMINI_API_KEY)
@@ -289,6 +290,22 @@ app.get('/api/stock/:code', async (req, res) => {
         noTodayDataYet, // 🆕今天已開盤但連即時報價來源都還沒有今天資料,前端要明確提醒這是前一交易日資料
         dataAsOfDate: usingMetaPrice ? todayStr : lastBarDateStr, // 🆕目前顯示的價格實際對應哪一個交易日,供前端誠實標示
       };
+      // 【2026-11-28-D】大盤加權(TWII)K線陣列少了最近一個交易日時,用 meta 的收盤補一根(只限 TWII、只在非盤中)。
+      //   11/28(六)實測:網頁 🚦 用到的加權最後一根是 11/26,每日報表(證交所資料)已有 11/27,判斷差了一天
+      if (code.toUpperCase() === 'TWII' && meta && meta.regularMarketPrice != null && meta.regularMarketTime && !isTaiwanTradingHours()) {
+        const metaDate = toTaipeiDateStr(meta.regularMarketTime);
+        const lastDate = payload.timestamps.length ? toTaipeiDateStr(payload.timestamps[payload.timestamps.length - 1]) : '';
+        if (metaDate > lastDate && metaDate <= todayStr) {
+          const px = meta.regularMarketPrice;
+          payload.closes.push(px); payload.opens.push(px);
+          payload.highs.push(meta.regularMarketDayHigh != null ? meta.regularMarketDayHigh : px);
+          payload.lows.push(meta.regularMarketDayLow != null ? meta.regularMarketDayLow : px);
+          payload.volumes.push(meta.regularMarketVolume != null ? meta.regularMarketVolume : 0);
+          if (payload.adjCloses) payload.adjCloses.push(px);
+          payload.timestamps.push(meta.regularMarketTime);
+          payload.dataAsOfDate = metaDate; payload.appendedFromMeta = true;
+        }
+      }
 
       // ---- 跟證交所官方每日收盤總表(STOCK_DAY_ALL)交叉比對,偵測Yahoo資料異常 ----
       // 原本用mis.twse.com.tw即時報價系統比對,但那套系統是設計給盤中查詢用的,收盤已久的
@@ -1477,9 +1494,11 @@ async function fetchTaifexDayBar(commodity) {
 let overnightCache = { at: 0, data: null };
 app.get('/api/overnight', async (req, res) => {
   if (overnightCache.data && Date.now() - overnightCache.at < 10 * 60 * 1000) return res.json(overnightCache.data);
-  const [sox, nvda, amd, avgo, tsm, txNight, cdfNight, txDay, cdfDay] = await Promise.all([
+  const [sox, nvda, amd, avgo, tsm, txNight, cdfNight, [txDay, cdfDay]] = await Promise.all([
     fetchYahooDaily('^SOX'), fetchYahooDaily('NVDA'), fetchYahooDaily('AMD'), fetchYahooDaily('AVGO'), fetchYahooDaily('TSM'),
-    fetchYahooFutureNight('WTX%26'), fetchYahooFutureNight('WCDF%26'), fetchTaifexDayBar('TX'), fetchTaifexDayBar('CDF'),
+    fetchYahooFutureNight('WTX%26'), fetchYahooFutureNight('WCDF%26'),
+    // 期交所兩個查詢依序做、中間隔 1 秒(同時送常常有一個失敗;報表也是依序抓)
+    (async () => { const tx = await fetchTaifexDayBar('TX'); await new Promise((ok) => setTimeout(ok, 1000)); let cdf = await fetchTaifexDayBar('CDF'); if (!cdf) { await new Promise((ok) => setTimeout(ok, 2000)); cdf = await fetchTaifexDayBar('CDF'); } return [tx, cdf]; })(),
   ]);
   const chips = [['輝達', nvda], ['超微', amd], ['博通', avgo], ['台積電ADR', tsm]].filter(([, v]) => v).map(([name, v]) => ({ name, chgPct: v.chgPct }));
   const data = { sox, chips, txNight, cdfNight, txDay, cdfDay, fetchedAt: new Date().toISOString() };
