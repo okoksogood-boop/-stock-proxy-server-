@@ -19,7 +19,8 @@
 <div id="root"></div>
 
 <script type="text/babel">
-// 網頁版版本:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
+// 網頁版版本:2026-11-28-B(新增🚦大盤風險狀態(可追/優質・可進場依大盤改寫顯示)、🎯最終行動、🧭方向儀表,與每日報表同一套邏輯;AI 分析不可比最終行動更積極)
+// 前一版:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
 // 前一版:2026-10-29(新增「⚡當沖參考」:能否當沖、依波動度的認賠價、成交值是否適合、波幅、來回成本、當沖比率、漲跌停提醒,與每日股票趨勢報表 2026-10-29-E 同一套邏輯;修正當沖成交值排名讀錯欄位名稱而從未顯示的問題)
 // 前一版:2026-10-05(「明日推測」改稱「下次推測」,與每日報表一致;選股分/時機分加上10分制換算;新增三大法人同步買超/賣超提醒;與每日股票趨勢報表 2026-09-30-T 同步:上櫃籌碼、借券與融資融券單位、買賣超0顯示持平、
 // 資料不完整寫出缺項、短中期訊號不再顯示(—/—)、AI用詞自檢;AI設定與JSON修補在 server.js;
@@ -1020,6 +1021,143 @@ function computeRelativeStrength(closes, benchmarkCloses, days = 20, timestamps 
 }
 
 // 當沖成交值排名:跟每日報表同一套邏輯,依全市場成交值排名,前20顯示名次,其餘顯示實際成交值,處置股標註不能當沖
+// ==================== 【2026-11-28-B】第 2 階段:🚦大盤風險、🎯最終行動、🧭方向儀表 ====================
+// 與每日股票趨勢報表同一套邏輯(Get-MarketRiskState、Convert-MarketRiskLabelText、Get-FinalActionText、Get-DirectionGauge),
+// 只改「顯示」,選股分、時機分、四象限計算都不變;原判定寫在括號裡(使用者 11/28 選「丙」+ 三樣一次做完)
+// 網頁版沒有🌙美股夜間風險預警(第 3 階段才做),所以最終行動裡沒有「等開盤確認」這一級
+
+// 上市跌停家數:跟報表 Get-MarketBreadth 一樣,用證交所全市場收盤快照,四位數普通股、跌幅 ≤ -9.5% 算跌停
+function rocToIso(s) {
+  const m = String(s || '').match(/^(\d{2,3})(\d{2})(\d{2})$/);
+  if (!m) return null;
+  return `${+m[1] + 1911}-${m[2]}-${m[3]}`;
+}
+function computeLimitDownInfo(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot)) return null;
+  let n = 0, total = 0, date = null;
+  for (const row of snapshot) {
+    const code = String(row.Code || '');
+    if (!/^[1-9]\d{3}$/.test(code)) continue;
+    const close = parseFloat(String(row.ClosingPrice || '').replace(/,/g, ''));
+    const chg = parseFloat(String(row.Change || '').replace(/,/g, ''));
+    if (!(close > 0) || !isFinite(chg)) continue;
+    const prev = close - chg;
+    if (prev <= 0) continue;
+    total++;
+    if ((chg / prev) * 100 <= -9.5) n++;
+    if (!date && row.Date) date = rocToIso(row.Date);
+  }
+  if (total === 0) return null;
+  return { count: n, date };
+}
+
+// 🚦大盤風險狀態(與報表 Get-MarketRiskState 同步):
+//   ⛔系統性重挫:加權單日跌 ≥2% 或上市跌停 ≥30 家;重挫後 10 個交易日內還沒「連續 2 天收紅並站回 5 日線」也算
+//   🟡止跌確認:重挫後剛好今天確認止跌(且跌停 ≤5 家);⚠️震盪修正:收在月線下;🔴正常多頭:月線上
+function computeMarketRiskState(closesIn, limitDown) {
+  const c = (closesIn || []).filter((x) => x != null && isFinite(+x)).map(Number);
+  if (c.length < 21) return { state: '', icon: '', text: '大盤歷史資料不足,無法判斷', reason: '' };
+  const n = c.length;
+  const chg = (i) => (c[i] / c[i - 1] - 1) * 100;
+  const ma = (i, p) => c.slice(i - p + 1, i + 1).reduce((a, b) => a + b, 0) / p;
+  const d1 = +chg(n - 1).toFixed(2);
+  const ld = limitDown == null ? null : +limitDown;
+  const ma20 = ma(n - 1, 20);
+  if (d1 <= -2 || (ld != null && ld >= 30)) {
+    return { state: '重挫', icon: '⛔', text: '系統性重挫', reason: `加權單日 ${d1}%${ld != null ? `、上市跌停 ${ld} 家` : ''}` };
+  }
+  let k = -1;
+  for (let i = n - 2; i >= Math.max(1, n - 11); i--) { if (chg(i) <= -2) { k = i; break; } }
+  if (k >= 0) {
+    let conf = -1;
+    for (let j = k + 2; j <= n - 1; j++) {
+      if (c[j] > c[j - 1] && c[j - 1] > c[j - 2] && c[j] > ma(j, 5)) { conf = j; break; }
+    }
+    const kDays = n - 1 - k;
+    if (conf === n - 1 && (ld == null || ld <= 5)) {
+      return { state: '止跌', icon: '🟡', text: '止跌確認', reason: `重挫後連續 2 天收紅、站回 5 日線${ld != null ? `、跌停 ${ld} 家` : ''}` };
+    }
+    if (conf < 0 || conf === n - 1) {
+      return { state: '重挫', icon: '⛔', text: '系統性重挫後尚未止跌', reason: `${kDays} 個交易日前加權單日 ${chg(k).toFixed(2)}%,之後還沒出現連續 2 天收紅並站回 5 日線;今天加權 ${d1}%` };
+    }
+  }
+  if (c[n - 1] < ma20) return { state: '修正', icon: '⚠️', text: '震盪修正', reason: `加權收 ${Math.round(c[n - 1])} 在月線 ${Math.round(ma20)} 下方` };
+  return { state: '正常', icon: '🔴', text: '正常多頭', reason: `加權收在月線 ${Math.round(ma20)} 上方` };
+}
+function marketRiskActText(state) {
+  return ({ '重挫': '個股「可追/優質・可進場」一律改成「⛔等大盤止跌」,不提供新的進場訊號', '止跌': '個股「可追/可進場」改成「只宜分批」', '修正': '個股「可進場/可追」改成「等拉回」' })[state] || '個股照原判定';
+}
+function marketRiskHowText(state) {
+  return ({ '重挫': '停止新多單,先檢查持股是否跌破建議停損價,等大盤反彈條件大多成立再說', '止跌': '小部位分批驗證,跌破前低就停止', '修正': '降低追價意願,只等拉回到支撐再評估' })[state] || '照個股評估,正常尋找進場機會';
+}
+// 好=紅、壞=綠、警告=橘(使用者規定)
+function marketRiskColor(state) {
+  return ({ '重挫': COLORS.down, '止跌': COLORS.orange, '修正': COLORS.orange, '正常': COLORS.up })[state] || COLORS.textMuted;
+}
+// 依大盤狀態改寫可追狀態、四象限的「顯示文字」(與報表 Convert-MarketRiskLabelText 同步)
+function applyMarketRiskToChase(chase, state) {
+  if (chase !== '可追') return { text: chase, changed: false };
+  if (state === '重挫') return { text: '⛔等大盤止跌(原判定:可追)', changed: true };
+  if (state === '止跌') return { text: '可追・只宜分批(大盤剛止跌)', changed: true };
+  if (state === '修正') return { text: '等拉回(大盤修正中,原判定:可追)', changed: true };
+  return { text: chase, changed: false };
+}
+function applyMarketRiskToQuadrant(key, state) {
+  if (key !== '優質・可進場') return { text: key, changed: false };
+  if (state === '重挫') return { text: '⛔等大盤止跌(原判定:優質・可進場)', changed: true };
+  if (state === '止跌') return { text: '優質・可進場(大盤剛止跌,只宜分批)', changed: true };
+  if (state === '修正') return { text: '優質・等拉回(大盤修正中,原判定:優質・可進場)', changed: true };
+  return { text: key, changed: false };
+}
+// 🎯最終行動(與報表 Get-FinalActionText 同步;傳入的是已依大盤改寫過的文字)
+function computeFinalAction(state, quadrantText, chaseText) {
+  const q = quadrantText || '', ch = chaseText || '';
+  if (state === '重挫') return { action: '⛔禁止新進場(等大盤止跌)', basis: '🚦大盤系統性重挫', tone: 'bad' };
+  if (/下跌中・接刀風險|風險極大/.test(ch)) return { action: '⚪觀察等待', basis: `可追狀態「${ch}」`, tone: 'neutral' };
+  if (/優質・等拉回/.test(q) || /^等拉回/.test(ch)) return { action: '⏳等拉回', basis: /優質・等拉回/.test(q) ? '四象限優質・等拉回' : `可追狀態「${ch}」`, tone: 'warn' };
+  if (/優質・可進場/.test(q) && !/原判定/.test(q) && /^可追/.test(ch)) return { action: `🔴可以評估進場${state === '止跌' || /只宜分批/.test(ch) ? '(大盤剛止跌,只宜分批)' : ''}`, basis: `四象限優質・可進場、可追狀態「${ch}」`, tone: 'good' };
+  return { action: '⚪觀察等待', basis: `${q ? `四象限「${q}」` : '四象限未判定'}${ch ? `、可追狀態「${ch}」` : ''}`, tone: 'neutral' };
+}
+// 🧭方向儀表(與報表 Get-DirectionGauge 同步):技術(MA5對MA20、K對D、MACD柱)多數決;籌碼(法人當日與近5日都同向才算);
+//   基本面(月營收年增>10%偏多、<0%偏空);強弱(近20日相對大盤 RS);風險=短線過熱、跌停、距停損2%以內。只是集中呈現,不是新評分
+function computeDirectionGauge({ techFlags, instToday, inst5, revYoY, rs, chase, stopLossPct, dayChangePct }) {
+  const sym = { U: '🔴▲', D: '🟢▼', N: '⚪—' };
+  const flags = (techFlags || []).filter((x) => x != null);
+  let t = 'N';
+  if (flags.length) { const u = flags.filter((x) => x === true).length; if (u * 2 > flags.length) t = 'U'; else if (u * 2 < flags.length) t = 'D'; }
+  const iv = [instToday, inst5].filter((x) => x != null && x !== '' && +x !== 0 && isFinite(+x)).map(Number);
+  let c = 'N';
+  if (iv.length) { if (iv.every((x) => x > 0)) c = 'U'; else if (iv.every((x) => x < 0)) c = 'D'; }
+  let f = 'N'; if (revYoY != null && revYoY !== '' && isFinite(+revYoY)) { if (+revYoY > 10) f = 'U'; else if (+revYoY < 0) f = 'D'; }
+  let r = 'N'; if (rs != null && rs !== '' && isFinite(+rs)) { if (+rs > 0) r = 'U'; else if (+rs < 0) r = 'D'; }
+  const risks = [];
+  const limitDownToday = dayChangePct != null && isFinite(+dayChangePct) && +dayChangePct <= -9.5;
+  if (chase === '風險極大') risks.push('短線過熱');
+  if (chase === '下跌中・接刀風險' && !limitDownToday) risks.push('下跌中');
+  if (limitDownToday) risks.push('跌停');
+  if (stopLossPct != null && isFinite(+stopLossPct) && +stopLossPct >= 0 && +stopLossPct <= 2) risks.push(`距停損${(+stopLossPct).toFixed(2).replace(/\.?0+$/, '')}%`);
+  const all = [t, c, f, r];
+  const up = all.filter((x) => x === 'U').length, dn = all.filter((x) => x === 'D').length;
+  const verdict = up - dn >= 2 ? '整體偏多' : dn - up >= 2 ? '整體偏空' : up > dn ? '略偏多' : dn > up ? '略偏空' : '方向不明';
+  const vIcon = /偏多/.test(verdict) ? '🔴▲' : /偏空/.test(verdict) ? '🟢▼' : '⚪—';
+  return {
+    parts: [['技術', sym[t]], ['籌碼', sym[c]], ['基本面', sym[f]], ['強弱', sym[r]]],
+    riskText: risks.length ? `⚠️${risks.join('、')}` : '⚪無明顯風險', hasRisk: risks.length > 0,
+    up, dn, verdict, vIcon,
+    line: `技術${sym[t]} 籌碼${sym[c]} 基本面${sym[f]} 強弱${sym[r]}|風險${risks.length ? `⚠️${risks.join('、')}` : '⚪無明顯風險'} → ${up}多${dn}空:${vIcon}${verdict}`,
+  };
+}
+// 法人近5日累計(網頁版只能用本機查詢紀錄;最近 5 筆要都落在 10 天內才算,不夠就不列入)
+function computeLocalInst5(code) {
+  try {
+    const all = JSON.parse(localStorage.getItem('tw_stock_flow_history') || '[]');
+    const cutoffStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date(Date.now() - 10 * 86400000));
+    const recs = all.filter((r) => r.code === code && r.date >= cutoffStr && r.totalNet != null).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 5);
+    if (recs.length < 5) return null;
+    return recs.reduce((acc, r) => acc + (+r.totalNet || 0), 0);
+  } catch (e) { return null; }
+}
+
 function computeDayTradeInfo(code, snapshot, dispositionInfo) {
   if (dispositionInfo) {
     return { text: '不能當沖(處置股期間中,依現有資料判斷,僅能捕捉部分限制情況,實際是否可當沖請以官方公告為準)', isDisposition: true };
@@ -2265,6 +2403,42 @@ function StockAnalyzer() {
     }
     const quadrantInfo = computeQuadrantLabel(selectionScore, timingScore);
     if (quadrantInfo) { quadrantInfo.flowDays = localFlow20.days; }
+    // 【2026-11-28-B】🚦大盤風險、🎯最終行動、🧭方向儀表(任何錯誤只讓這一塊消失,不影響整次查詢)
+    let marketRisk = null, decision = null;
+    try {
+      const ldInfo = computeLimitDownInfo(twseSnapshot);
+      let twiiDate = null;
+      try { if (benchmarkData && benchmarkData.timestamps && benchmarkData.timestamps.length) twiiDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date(benchmarkData.timestamps[benchmarkData.timestamps.length - 1] * 1000)); } catch (e) { /* ignore */ }
+      // 跌停家數只在「證交所快照日期」跟加權最新一根K棒同一天時才用(盤中加權是今天、快照還是昨天,混用會誤判)
+      const ldUse = ldInfo && (!ldInfo.date || !twiiDate || ldInfo.date === twiiDate) ? ldInfo.count : null;
+      if (benchmarkData && benchmarkData.closes) {
+        marketRisk = computeMarketRiskState(benchmarkData.closes, ldUse);
+        marketRisk.twiiDate = twiiDate;
+        marketRisk.limitDownNote = ldInfo && ldUse == null ? `(上市跌停家數是 ${ldInfo.date || '前一交易日'} 的資料,跟加權日期不同,這次不列入)` : '';
+      }
+    } catch (e) { console.warn('大盤風險判斷失敗,已略過:', e); marketRisk = null; }
+    try {
+      const st = marketRisk ? marketRisk.state : '';
+      const chaseRaw = computeChaseStatus(analysis.biasInfo ? analysis.biasInfo.bias : null, analysis.rsi);
+      const chaseAdj = applyMarketRiskToChase(chaseRaw, st);
+      const quadAdj = quadrantInfo ? applyMarketRiskToQuadrant(quadrantInfo.key, st) : { text: '', changed: false };
+      const finalAction = computeFinalAction(st, quadAdj.text, chaseAdj.text);
+      const gauge = computeDirectionGauge({
+        techFlags: [
+          analysis.ma5 != null && analysis.ma20 != null ? analysis.ma5 > analysis.ma20 : null,
+          analysis.kd ? analysis.kd.K > analysis.kd.D : null,
+          analysis.macd && analysis.macd.hist != null ? +analysis.macd.hist > 0 : null,
+        ],
+        instToday: flow ? flow.totalNet : null,
+        inst5: computeLocalInst5(cleaned),
+        revYoY: revenue ? revenue.yoy : null,
+        rs: relativeStrengthInfo ? relativeStrengthInfo.rs : null,
+        chase: chaseRaw,
+        stopLossPct: analysis.stopLoss ? analysis.stopLoss.lossPct : null,
+        dayChangePct: analysis.dayChangePct,
+      });
+      decision = { chaseRaw, chaseAdj, quadAdj, finalAction, gauge };
+    } catch (e) { console.warn('最終行動/方向儀表計算失敗,已略過:', e); decision = null; }
     const volumeConcentrationInfo = computeVolumeConcentration(adjForExtra.closes, data.volumes, lastPriceForExtra);
     const priceMilestoneInfo = computePriceMilestone(adjForExtra.closes);
     // 中文名稱查詢:優先用上市快照,查不到再嘗試上櫃備援查詢(與報表系統邏輯一致)
@@ -2282,7 +2456,7 @@ function StockAnalyzer() {
       dividend, disposition, flow, foreignStreak, trustStreak, dealerStreak, announcements, revenue, profitability, news, dayTradeInfo, dayTradeAdvice,
       bigHolder, lending, balanceSheet, dividendHistory, macro, relativeStrengthInfo,
       supportResistanceInfo, volumeConcentrationInfo, priceMilestoneInfo, intraday, quadrantInfo, pricePatterns,
-      foreignReversal, foreignHolding, foreignHoldingChange,
+      foreignReversal, foreignHolding, foreignHoldingChange, marketRisk, decision,
     };
     setResult(fullResult);
     setUpdatedAt(new Date());
@@ -2303,6 +2477,12 @@ function StockAnalyzer() {
     contextParts.push(`股票:${fullResult.code} ${fullResult.name}(${fullResult.market})`);
     contextParts.push(`現價:${fullResult.last},今日漲跌:${fullResult.dayChangePct != null ? fullResult.dayChangePct.toFixed(2) + '%' : '無資料'}`);
     contextParts.push(`綜合判斷:${fullResult.conclusion}`);
+    // 【2026-11-28-B】大盤風險與最終行動也給 AI,並要求不可寫出比它更積極的建議(與每日報表 SI 規則一致)
+    if (marketRisk && marketRisk.state) contextParts.push(`🚦大盤風險狀態:${marketRisk.icon}${marketRisk.text}(${marketRisk.reason})→${marketRiskActText(marketRisk.state)};系統建議做法:${marketRiskHowText(marketRisk.state)}`);
+    if (decision) {
+      contextParts.push(`🎯最終行動:${decision.finalAction.action}(依據:${decision.finalAction.basis});你的分析不可寫出比這個更積極的建議${marketRisk && marketRisk.state === '重挫' ? ',大盤系統性重挫時不可寫可進場、可追、建議買進,只能寫等大盤止跌' : ''}`);
+      contextParts.push(`🧭方向儀表:${decision.gauge.line}`);
+    }
     if (fullResult.ma5 && fullResult.ma20) contextParts.push(`MA5=${fullResult.ma5.toFixed(2)}, MA20=${fullResult.ma20.toFixed(2)}`);
     if (fullResult.kd) contextParts.push(`KD: K=${fullResult.kd.K}, D=${fullResult.kd.D}`);
     if (fullResult.rsi != null) contextParts.push(`RSI(14)=${fullResult.rsi}`);
@@ -2743,6 +2923,40 @@ function StockAnalyzer() {
               {((result.conclusion === '偏多 ↑' && result.weeklyTrendInfo.trend === '週線偏空') || (result.conclusion === '偏空 ↓' && result.weeklyTrendInfo.trend === '週線偏多')) && ' ⚠️與週線趨勢方向不同,留意逆勢風險'}
             </div>
           )}
+          {(result.marketRisk || result.decision) && (
+            <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 8, background: 'rgba(255,255,255,0.04)', border: `1px solid ${result.marketRisk ? marketRiskColor(result.marketRisk.state) : COLORS.border}55`, fontSize: 13, lineHeight: 1.7 }}>
+              {result.marketRisk && (
+                <div>
+                  <div style={{ color: marketRiskColor(result.marketRisk.state), fontWeight: 700, fontSize: 14 }}>
+                    🚦大盤風險狀態:{result.marketRisk.icon || '⚪'}{result.marketRisk.text}
+                    {result.marketRisk.reason && <span style={{ fontWeight: 400, fontSize: 13 }}>({result.marketRisk.reason})</span>}
+                  </div>
+                  {result.marketRisk.state && <div style={{ color: COLORS.textSecondary }}>→{marketRiskActText(result.marketRisk.state)}</div>}
+                  {result.marketRisk.state && <div style={{ color: COLORS.textSecondary }}>🧭系統建議做法:<span style={{ color: marketRiskColor(result.marketRisk.state) }}>{marketRiskHowText(result.marketRisk.state)}</span></div>}
+                  {result.marketRisk.limitDownNote && <div style={{ color: COLORS.textMuted, fontSize: 11 }}>{result.marketRisk.limitDownNote}</div>}
+                </div>
+              )}
+              {result.decision && (
+                <div style={{ marginTop: result.marketRisk ? 6 : 0 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: ({ good: COLORS.up, bad: COLORS.down, warn: COLORS.orange })[result.decision.finalAction.tone] || COLORS.textPrimary }}>
+                    🎯最終行動:{result.decision.finalAction.action}
+                  </div>
+                  <div style={{ color: COLORS.textMuted, fontSize: 12 }}>依據:{result.decision.finalAction.basis}</div>
+                  <div style={{ marginTop: 4, color: COLORS.textSecondary }}>
+                    🧭方向儀表:{result.decision.gauge.parts.map(([k, v]) => (
+                      <span key={k} style={{ marginRight: 8, whiteSpace: 'nowrap' }}>{k}<span style={{ color: /▲/.test(v) ? COLORS.up : /▼/.test(v) ? COLORS.down : COLORS.textMuted }}>{v}</span></span>
+                    ))}
+                  </div>
+                  <div style={{ color: COLORS.textSecondary }}>
+                    風險:<span style={{ color: result.decision.gauge.hasRisk ? COLORS.orange : COLORS.textMuted }}>{result.decision.gauge.riskText}</span>
+                    {' → '}{result.decision.gauge.up}多{result.decision.gauge.dn}空:
+                    <span style={{ fontWeight: 700, color: /偏多/.test(result.decision.gauge.verdict) ? COLORS.up : /偏空/.test(result.decision.gauge.verdict) ? COLORS.down : COLORS.textMuted }}>{result.decision.gauge.vIcon}{result.decision.gauge.verdict}</span>
+                  </div>
+                </div>
+              )}
+              <div style={{ color: COLORS.textMuted, fontSize: 11, marginTop: 4 }}>與每日報表同一套邏輯,只改顯示、不改選股分/時機分;籌碼「近5日」只用這台裝置查過的紀錄,不足 5 天時只看當日。非投資建議</div>
+            </div>
+          )}
           {result.dayTradeInfo && (
             <div style={{ marginTop: 8, padding: '8px 12px', borderRadius: 8, background: result.dayTradeInfo.isDisposition ? 'rgba(255,92,92,0.1)' : 'rgba(240,215,137,0.1)', border: `1px solid ${result.dayTradeInfo.isDisposition ? 'rgba(255,92,92,0.35)' : 'rgba(240,215,137,0.35)'}`, color: result.dayTradeInfo.isDisposition ? COLORS.down : COLORS.gold, fontSize: 13, fontWeight: 600, textAlign: 'center' }}>
               {result.dayTradeInfo.text}
@@ -2775,9 +2989,15 @@ function StockAnalyzer() {
             <StatBox label="乖離率(BIAS)" value={result.biasInfo ? `${result.biasInfo.bias}%` : '—'}
               sub={result.biasInfo ? result.biasInfo.warning : ''}
               color={result.biasInfo ? (result.biasInfo.bias > 8 ? COLORS.orange : (result.biasInfo.bias >= 0 ? COLORS.up : COLORS.down)) : undefined} />
-            <StatBox label="可追狀態" value={computeChaseStatus(result.biasInfo ? result.biasInfo.bias : null, result.rsi)}
-              sub="依乖離率/RSI分五級,非投資建議"
-              color={chaseStatusColor(computeChaseStatus(result.biasInfo ? result.biasInfo.bias : null, result.rsi))} />
+            {(() => {
+              const raw = computeChaseStatus(result.biasInfo ? result.biasInfo.bias : null, result.rsi);
+              const adj = result.decision ? result.decision.chaseAdj : { text: raw, changed: false };
+              return (
+                <StatBox label="可追狀態" value={adj.changed ? adj.text.replace(/\(.*$/, '') : raw}
+                  sub={adj.changed ? `🚦大盤影響,原判定:${raw}` : '依乖離率/RSI分五級,非投資建議'}
+                  color={adj.changed ? (result.marketRisk && result.marketRisk.state === '重挫' ? COLORS.down : COLORS.orange) : chaseStatusColor(raw)} />
+              );
+            })()}
             <StatBox label="量比" value={result.volRatio ?? '—'}
               sub={result.volRatio >= 2 ? '成交量明顯放大' : (result.volTrend || '')}
               color={result.volRatio >= 2 ? COLORS.gold : undefined} />
@@ -2999,6 +3219,7 @@ function StockAnalyzer() {
             <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 8, background: 'rgba(255,255,255,0.04)', border: `1px solid ${result.quadrantInfo.color}55` }}>
               <div style={{ color: result.quadrantInfo.color, fontSize: 15, fontWeight: 700 }}>
                 {result.quadrantInfo.icon}{result.quadrantInfo.key}
+                {result.decision && result.decision.quadAdj.changed && <span style={{ color: COLORS.orange, fontSize: 13, fontWeight: 600 }}> →🚦{result.decision.quadAdj.text}</span>}
                 {result.quadrantInfo.incomplete && <span style={{ color: COLORS.textMuted, fontSize: 12, fontWeight: 400 }}>{result.quadrantInfo.incompleteText || '(資料不完整)'}</span>}
               </div>
               <div style={{ color: COLORS.textSecondary, fontSize: 12, marginTop: 5, lineHeight: 1.6 }}>
