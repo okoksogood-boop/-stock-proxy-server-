@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>⚡當沖分析</title>
-<!-- 版本 2026-12-04-E:加「📋電腦追蹤清單」按鈕(讀電腦的追蹤股票清單.txt)。前版 2026-12-04-D:盤前選股多「⭐我的追蹤」(讀網頁個股存在這個瀏覽器的追蹤清單);收盤檢討空白時用選股名單加追蹤清單。前版 2026-12-04-C:盤前選股顯示資料來源(電腦每日報表或主機即時抓取)。前版 2026-12-04-B:加三關過濾(MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;使用者 12/04 07:47 提供的文章當基礎)。前版 2026-12-04-A:當沖分析網頁(使用者 12/04 指定:盤前選股、盤中單檔、收盤檢討;做多做空;AI;密碼共用 ADMIN_USER/ADMIN_PASS) -->
+<!-- 版本 2026-12-05-A:盤中單檔上方加「🌃美股夜盤」報價(台積電ADR、輝達、超微、博通、美光、蘋果、QQQ、SOXX、SPY;美股 12/07 起 23 小時交易;使用者 12/05 06:04)。前版 2026-12-04-E:加「📋電腦追蹤清單」按鈕(讀電腦的追蹤股票清單.txt)。前版 2026-12-04-D:盤前選股多「⭐我的追蹤」(讀網頁個股存在這個瀏覽器的追蹤清單);收盤檢討空白時用選股名單加追蹤清單。前版 2026-12-04-C:盤前選股顯示資料來源(電腦每日報表或主機即時抓取)。前版 2026-12-04-B:加三關過濾(MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;使用者 12/04 07:47 提供的文章當基礎)。前版 2026-12-04-A:當沖分析網頁(使用者 12/04 指定:盤前選股、盤中單檔、收盤檢討;做多做空;AI;密碼共用 ADMIN_USER/ADMIN_PASS) -->
 <style>
   :root { --bg:#0e1116; --card:#161b22; --raised:#1c2229; --border:rgba(255,255,255,0.08); --gold:#d4a24c; --up:#ff5252; --down:#2ecc71; --blue:#4da6ff; --orange:#ffab5c; --text:#f0f0ec; --sub:#b8c0cc; --muted:#8a93a3; }
   * { box-sizing: border-box; }
@@ -81,6 +81,11 @@
 
   <!-- 盤中單檔 -->
   <section id="t-live" class="hide">
+    <div class="card" id="usBox">
+      <div class="row" style="justify-content:space-between"><b>🌃美股夜盤</b><span><span class="muted" id="usMsg"></span> <button class="ghost" id="usBtn" style="padding:4px 10px">更新</button></span></div>
+      <div id="usOut" class="muted">切到這頁會自動抓</div>
+      <p class="note">美股夜盤在台灣 10:00~17:00(美國夏令時間 09:00~16:00);台灣週二到週五 09:00~10:00 美股暫停,看到的是前一段的價格。漲跌是對前一個美股正規盤收盤。夜盤成交量小、價格容易跳動,只當參考。</p>
+    </div>
     <div class="card">
       <div class="row">
         <input id="lvCode" placeholder="股票代號,例如 2330" inputmode="numeric" style="width:180px">
@@ -146,6 +151,7 @@ function switchTab(n) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.t === n));
   ['pre', 'live', 'rev'].forEach((k) => $('t-' + k).classList.toggle('hide', k !== n));
   if (n === 'rev') updateHint();
+  if (n === 'live') loadUs(true);
 }
 function taipeiNow() { const p = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date()); const g = (k) => p.find((x) => x.type === k).value; return { wd: g('weekday'), m: +g('hour') * 60 + +g('minute') }; }
 function isTrading() { const n = taipeiNow(); return !['Sat', 'Sun'].includes(n.wd) && n.m >= 9 * 60 && n.m <= 13 * 60 + 35; }
@@ -219,6 +225,28 @@ function gatesHtml(g, note, full) {
     <div class="note">用 ${esc(g.date)} 以前已完成的日 K 判斷;月線 ${fmt(g.vals.ma20)};${g.vals.volShrink == null ? '' : g.vals.volShrink ? '昨天量縮' : '昨天量沒有縮'}</div>`;
 }
 
+// ---------- 🌃美股夜盤(2026-12-05-A) ----------
+let usLast = null, usAt = 0;
+$('usBtn').onclick = () => loadUs(false);
+async function loadUs(useCache) {
+  if (useCache && usLast && Date.now() - usAt < 55000) return;
+  $('usMsg').textContent = '抓取中…';
+  try {
+    const d = await api('/api/dt/us');
+    usLast = d; usAt = Date.now();
+    const regDates = [...new Set(d.items.filter((x) => x.regDate).map((x) => String(x.regDate).slice(5).replace('-', '/')))];
+    const rows = d.items.map((x) => {
+      const nm = `<b>${esc(x.sym)}</b><div class="muted" style="white-space:nowrap">${esc(x.name)}</div>`;
+      if (x.error) return `<tr><td>${nm}</td><td colspan="2" class="warn">${esc(x.error)}</td></tr>`;
+      const sess = `<span class="pill ${x.lastSession === '夜盤' ? 'bull' : 'mid'}">${esc(x.lastSession || '收盤後沒成交')}</span>`;
+      return `<tr><td>${nm}</td>
+        <td class="n">${fmt(x.last != null ? x.last : x.regClose)}<div>${sess}<span class="muted">${esc(x.lastAt || '')}</span></div></td>
+        <td class="n">${x.last != null ? pct(x.chgPct) : '—'}<div class="muted">收盤 ${fmt(x.regClose)}</div></td></tr>`;
+    }).join('');
+    $('usOut').innerHTML = `<table style="font-size:13px"><tr><th>股票</th><th class="n">最新價・時段・台灣時間</th><th class="n">對美東 ${esc(regDates.join('、') || '—')} 收盤</th></tr>${rows}</table>${d.note ? `<div class="warn" style="margin-top:6px">${esc(d.note)}</div>` : ''}`;
+    $('usMsg').textContent = '更新 ' + new Date(d.fetchedAt).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+  } catch (e) { $('usMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
+}
 // ---------- 盤中單檔 ----------
 let lvTimer = null, lvLast = null;
 $('lvBtn').onclick = () => loadLive();
@@ -229,7 +257,7 @@ async function loadLive(silent) {
   if (!silent) $('lvOut').innerHTML = '<div class="card muted">查詢中…</div>';
   try {
     const d = await api('/api/dt/live/' + code);
-    lvLast = d; renderLive(d);
+    lvLast = d; renderLive(d); loadUs(true);
   } catch (e) { if (!silent) $('lvOut').innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
   clearTimeout(lvTimer);
   if ($('lvAuto').checked && isTrading()) lvTimer = setTimeout(() => loadLive(true), 60000);
@@ -287,6 +315,7 @@ async function runAi(d) {
     `規則判斷:${d.signal}(${(d.reason || []).join(';')})`,
     `三關過濾(日K):${d.gates ? `做多過 ${d.gates.long.pass}/3(${d.gates.long.why.join(';')});做空條件:${d.gates.short.why}` : '無法判斷'};${d.marketTrend ? d.marketTrend.text : ''}`, `支撐壓力:${d.levels.map((l) => `${l.name}${l.p}`).join('、')}`,
     `當沖資格:${d.dayTrade ? (d.dayTrade.ok ? (d.dayTrade.short ? '可當沖可先賣' : '可當沖但暫停先賣') : '不在當沖標的清單') : '以券商為準'}`,
+    ...(usLast && usLast.summary ? [`${usLast.summary}(對前一個美股收盤;夜盤成交量小,只當參考)`] : []),
     `最近 12 根 5 分 K(時間 收盤 量):${d.bars.slice(-12).map((b) => `${b.hm} ${b.c} ${Math.round((b.v || 0) / 1000)}張`).join(';')}`].join('\n');
   try {
     const r = await api('/api/dt/ai', { method: 'POST', body: JSON.stringify({ context: ctx }) });

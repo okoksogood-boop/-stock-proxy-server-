@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-12-04-F(股名改中文:電腦資料、證交所收盤行情,沒有再查證交所基本市況報導;追蹤、盤中、檢討都適用;使用者 12/04 08:32)
+// 版本:2026-12-05-A(⚡當沖盤中頁上方加🌃美股夜盤報價:台積電ADR、輝達、超微、博通、美光、蘋果、QQQ、SOXX、SPY,/api/dt/us;美股 12/07 起 23 小時交易;使用者 12/05 06:04)
+// 前版:2026-12-04-F(股名改中文:電腦資料、證交所收盤行情,沒有再查證交所基本市況報導;追蹤、盤中、檢討都適用;使用者 12/04 08:32)
 // 前版:2026-12-04-E(盤前選股加「📋電腦追蹤清單」:讀手機網頁上傳的 dt_track.json,/api/dt/track;追蹤分析上限 60 檔;使用者 12/04 08:23)
 // 前版:2026-12-04-D(盤前選股多一區「⭐我的追蹤」:網頁個股的追蹤清單也算多空觀察價與三關,/api/dt/watch;使用者 12/04 08:14)
 // 前版:2026-12-04-C(盤前選股先讀電腦每日報表上傳的 dt_data.json,讀不到或超過 4 天才自己抓;三關優先用電腦官方日 K(60 天以上),不足用 Yahoo;使用者 12/04 07:56)
@@ -2052,6 +2053,64 @@ function dtLiveAnalyze(days, prevCloseFallback) {
     volLots: Math.round(st.vol / 1000), volRatio: dtRound(volRatio), signal, reason, longPlan, shortPlan, levels,
   };
 }
+// 【2026-12-05-A】🌃美股夜盤(使用者 12/05 06:04:盤中個股頁上方顯示):Yahoo 5 分 K 含盤前盤後,判斷最新一根是夜盤、盤前、正規或盤後;
+//   漲跌對「最近一次正規盤收盤」;只認收盤之後的成交;60 秒快取
+const DT_US_LIST = [['TSM', '台積電ADR'], ['NVDA', '輝達'], ['AMD', '超微'], ['AVGO', '博通'], ['MU', '美光'], ['AAPL', '蘋果'], ['QQQ', '那斯達克100 ETF'], ['SOXX', '費半 ETF'], ['SPY', '標普500 ETF']];
+function dtEtParts(sec) {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(sec * 1000));
+  const g = (k) => p.find((x) => x.type === k).value;
+  return { date: `${g('year')}-${g('month')}-${g('day')}`, m: (+g('hour') % 24) * 60 + +g('minute') };
+}
+function dtTaipeiMdHm(sec) { const d = dtTaipeiDate(sec); return `${d.slice(5, 7)}/${d.slice(8, 10)} ${dtTaipeiHm(sec)}`; }
+function dtUsSession(sec) { const m = dtEtParts(sec).m; return m >= 1200 || m < 240 ? '夜盤' : m < 570 ? '盤前' : m < 960 ? '正規' : '盤後'; }
+function dtUsParse(json, nowSec) {
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!r || !r.timestamp) return null;
+  const q = (r.indicators && r.indicators.quote && r.indicators.quote[0]) || {};
+  const bars = [];
+  r.timestamp.forEach((t, i) => { const c = q.close && q.close[i]; if (c != null) bars.push({ t, c, s: dtUsSession(t) }); });
+  const reg = bars.filter((b) => b.s === '正規');
+  if (!reg.length) return null;
+  const lastReg = reg[reg.length - 1];
+  let regClose = lastReg.c;
+  const meta = r.meta || {};
+  if (meta.regularMarketPrice != null && meta.regularMarketTime && dtEtParts(meta.regularMarketTime).date === dtEtParts(lastReg.t).date) regClose = meta.regularMarketPrice;
+  const after = bars.filter((b) => b.t > lastReg.t);
+  const last = after.length ? after[after.length - 1] : null;
+  const nightBars = after.filter((b) => b.s === '夜盤');
+  const night = nightBars.length ? nightBars[nightBars.length - 1] : null;
+  return {
+    regClose: dtRound(regClose), regDate: dtEtParts(lastReg.t).date,
+    last: last ? dtRound(last.c) : null, lastSession: last ? last.s : null, lastAt: last ? dtTaipeiMdHm(last.t) : null, lastAge: last ? Math.round((nowSec - last.t) / 60) : null,
+    chgPct: last && regClose ? dtRound((last.c / regClose - 1) * 100) : null,
+    night: night ? { last: dtRound(night.c), chgPct: regClose ? dtRound((night.c / regClose - 1) * 100) : null, at: dtTaipeiMdHm(night.t), bars: nightBars.length } : null,
+  };
+}
+let dtUsCache = null;
+async function dtUsQuotes() {
+  if (dtUsCache && Date.now() - dtUsCache.at < 60000) return dtUsCache.data;
+  const nowSec = Date.now() / 1000;
+  const items = await Promise.all(DT_US_LIST.map(async ([sym, name]) => {
+    try {
+      const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=5d&interval=5m&includePrePost=true&_=${Math.floor(nowSec)}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12000) });
+      if (!r.ok) return { sym, name, error: `HTTP ${r.status}` };
+      const d = dtUsParse(await r.json(), nowSec);
+      return d ? { sym, name, ...d } : { sym, name, error: '沒有資料' };
+    } catch (e) { return { sym, name, error: '抓取失敗' }; }
+  }));
+  const nowSess = dtUsSession(nowSec);
+  const withNight = items.filter((x) => x.night);
+  const data = {
+    nowSession: nowSess, items, fetchedAt: new Date().toISOString(),
+    note: nowSess === '夜盤' && !withNight.length ? '現在是美股夜盤時間,但 Yahoo 沒有回傳夜盤成交(可能還沒有成交,或 Yahoo 不提供夜盤報價)' : '',
+    summary: withNight.length ? `美股夜盤:${withNight.map((x) => `${x.name} ${x.night.chgPct > 0 ? '+' : ''}${x.night.chgPct}%`).join('、')}` : '',
+  };
+  dtUsCache = { at: Date.now(), data };
+  return data;
+}
+app.get('/api/dt/us', dtAuth, async (req, res) => {
+  try { return res.json(await dtUsQuotes()); } catch (e) { return res.status(500).json({ error: '美股報價取得失敗' }); }
+});
 app.get('/api/dt/live/:code', dtAuth, async (req, res) => {
   const code = String(req.params.code || '').trim().toUpperCase();
   if (!/^\d{4,6}[A-Z]?$/.test(code)) return res.status(400).json({ error: '代號格式不對' });
