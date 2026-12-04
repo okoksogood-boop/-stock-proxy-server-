@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>⚡當沖分析</title>
-<!-- 版本 2026-12-04-D:盤前選股多「⭐我的追蹤」(讀網頁個股存在這個瀏覽器的追蹤清單);收盤檢討空白時用選股名單加追蹤清單。前版 2026-12-04-C:盤前選股顯示資料來源(電腦每日報表或主機即時抓取)。前版 2026-12-04-B:加三關過濾(MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;使用者 12/04 07:47 提供的文章當基礎)。前版 2026-12-04-A:當沖分析網頁(使用者 12/04 指定:盤前選股、盤中單檔、收盤檢討;做多做空;AI;密碼共用 ADMIN_USER/ADMIN_PASS) -->
+<!-- 版本 2026-12-04-E:加「📋電腦追蹤清單」按鈕(讀電腦的追蹤股票清單.txt)。前版 2026-12-04-D:盤前選股多「⭐我的追蹤」(讀網頁個股存在這個瀏覽器的追蹤清單);收盤檢討空白時用選股名單加追蹤清單。前版 2026-12-04-C:盤前選股顯示資料來源(電腦每日報表或主機即時抓取)。前版 2026-12-04-B:加三關過濾(MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;使用者 12/04 07:47 提供的文章當基礎)。前版 2026-12-04-A:當沖分析網頁(使用者 12/04 指定:盤前選股、盤中單檔、收盤檢討;做多做空;AI;密碼共用 ADMIN_USER/ADMIN_PASS) -->
 <style>
   :root { --bg:#0e1116; --card:#161b22; --raised:#1c2229; --border:rgba(255,255,255,0.08); --gold:#d4a24c; --up:#ff5252; --down:#2ecc71; --blue:#4da6ff; --orange:#ffab5c; --text:#f0f0ec; --sub:#b8c0cc; --muted:#8a93a3; }
   * { box-sizing: border-box; }
@@ -73,8 +73,9 @@
     </div>
     <div id="preNotes" class="note"></div>
     <div id="preList" class="grid"></div>
-    <h3 style="margin:18px 0 4px;color:var(--gold)">⭐ 我的追蹤(網頁個股)</h3>
-    <p class="note" id="watchMsg">按上面的按鈕時一起分析。追蹤清單是網頁個股存在這個瀏覽器裡的(手機、電腦各自一份);要增減請到網頁個股按☆加入追蹤。</p>
+    <h3 style="margin:18px 0 6px;color:var(--gold)">📋 我的追蹤</h3>
+    <div class="row"><button id="trkBtn">📋 電腦追蹤清單</button><button class="ghost" id="webBtn">⭐ 網頁個股追蹤</button></div>
+    <p class="note" id="watchMsg">按「📋 電腦追蹤清單」會分析電腦「追蹤股票清單.txt」裡的股票(每日報表跑完或手機網頁上傳時更新);「⭐ 網頁個股追蹤」是網頁個股在這個瀏覽器按☆的股票。</p>
     <div id="watchList" class="grid"></div>
   </section>
 
@@ -162,20 +163,31 @@ $('preBtn').onclick = async () => {
     $('preNotes').innerHTML = (d.notes || []).map((n) => `⚠️${esc(n)}`).join('<br>');
     $('preList').innerHTML = d.picks.map((p, i) => pickCard(p, i)).join('');
     bindPicks();
-    loadWatch();
   } catch (e) { $('preMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
   $('preBtn').disabled = false;
 };
 function bindPicks() { document.querySelectorAll('.pick').forEach((el) => el.onclick = (ev) => { if (ev.target.closest('details')) return; $('lvCode').value = el.dataset.code; switchTab('live'); loadLive(); }); }
+function lastWatch() { try { const w = JSON.parse(localStorage.getItem('dtWatch') || 'null'); return w && Array.isArray(w.codes) ? w.codes : []; } catch (e) { return []; } }
 function getWatchlist() { try { const a = JSON.parse(localStorage.getItem('tw_stock_watchlist') || '[]'); return Array.isArray(a) ? a.map(String).filter((c) => /^\d{4,6}[A-Z]?$/i.test(c)) : []; } catch (e) { return []; } }
-async function loadWatch() {
-  const codes = getWatchlist();
+$('webBtn').onclick = () => loadWatch(getWatchlist(), '網頁個股追蹤');
+$('trkBtn').onclick = async () => {
+  $('trkBtn').disabled = true; $('watchMsg').textContent = '讀取電腦追蹤清單…'; $('watchList').innerHTML = '';
+  try {
+    const t = await api('/api/dt/track');
+    if (!t.codes || !t.codes.length) throw new Error(t.error || '電腦追蹤清單是空的');
+    await loadWatch(t.codes, `電腦追蹤清單(${t.updatedAt ? String(t.updatedAt).slice(0, 16).replace('T', ' ') + ' 存檔' : ''})`);
+  } catch (e) { $('watchMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
+  $('trkBtn').disabled = false;
+};
+async function loadWatch(codes, label) {
   if (!codes.length) { $('watchMsg').textContent = '這個瀏覽器的網頁個股還沒有追蹤股票(要先在網頁個股按☆加入追蹤;手機和電腦的清單是分開的)。'; $('watchList').innerHTML = ''; return; }
-  $('watchMsg').textContent = `分析 ${codes.length} 檔追蹤股票中…`;
+  $('watchMsg').textContent = `分析 ${label} ${codes.length} 檔中…(檔數多約要 20~60 秒)`;
   try {
     const d = await api('/api/dt/watch?codes=' + encodeURIComponent(codes.join(',')));
-    try { localStorage.setItem('dtWatch', JSON.stringify({ savedAt: Date.now(), codes })); } catch (e) { }
-    $('watchMsg').textContent = `共 ${codes.length} 檔|來源:${d.source}。追蹤股不套選股門檻,每檔都列出;卡片最下面寫為什麼沒進選股名單。`;
+    try { localStorage.setItem('dtWatch', JSON.stringify({ savedAt: Date.now(), codes, label })); } catch (e) { }
+    const sorted = d.items.slice().sort((a, b) => ((b.gates && b.gates.long.all ? 2 : 0) + (b.gates && b.gates.short.all ? 1 : 0)) - ((a.gates && a.gates.long.all ? 2 : 0) + (a.gates && a.gates.short.all ? 1 : 0)) || ((b.gates ? b.gates.long.pass : -1) - (a.gates ? a.gates.long.pass : -1)));
+    d.items = sorted;
+    $('watchMsg').textContent = `${label} 共 ${codes.length} 檔(三關過得多的排前面)|來源:${d.source}。追蹤股不套選股門檻,每檔都列出;卡片最下面寫為什麼沒進選股名單。`;
     $('watchList').innerHTML = d.items.map((p) => p.error ? `<div class="pick"><div class="t"><span>${esc(p.code)} ${esc(p.name || '')}</span></div><div class="warn">${esc(p.error)}</div></div>` : pickCard(p, null)).join('');
     bindPicks();
   } catch (e) { $('watchMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
@@ -288,12 +300,12 @@ async function runAi(d) {
 // ---------- 收盤檢討 ----------
 function updateHint() {
   const p = loadPicks();
-  const w = getWatchlist();
-  $('rvHint').textContent = (p && p.codes && p.codes.length ? `空白時會用你在這台裝置上次挑的選股名單(依 ${p.date} 收盤行情挑的 ${p.codes.length} 檔,挑選時間 ${new Date(p.savedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })})` : '這台裝置還沒有選股名單(請先到「盤前選股」按一次)') + (w.length ? `,再加上網頁個股追蹤的 ${w.length} 檔(重複的只算一次)。` : '。');
+  const w = lastWatch();
+  $('rvHint').textContent = (p && p.codes && p.codes.length ? `空白時會用你在這台裝置上次挑的選股名單(依 ${p.date} 收盤行情挑的 ${p.codes.length} 檔,挑選時間 ${new Date(p.savedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })})` : '這台裝置還沒有選股名單(請先到「盤前選股」按一次)') + (w.length ? `,再加上你上次在「📋 我的追蹤」分析的 ${w.length} 檔(重複的只算一次)。` : '。');
 }
 $('rvBtn').onclick = async () => {
   let codes = $('rvCodes').value.trim();
-  if (!codes) { const p = loadPicks(); const w = getWatchlist(); codes = [...new Set([...(p && p.codes ? p.codes : []), ...w])].join(','); }
+  if (!codes) { const p = loadPicks(); const w = lastWatch(); codes = [...new Set([...(p && p.codes ? p.codes : []), ...w])].join(','); }
   if (!codes) { $('rvOut').innerHTML = '<div class="card warn">沒有要檢討的股票,請先到「盤前選股」按一次或輸入代號</div>'; return; }
   $('rvBtn').disabled = true; $('rvOut').innerHTML = '<div class="card muted">檢討中…(每檔要查一次,20 檔約 20~40 秒)</div>';
   try {

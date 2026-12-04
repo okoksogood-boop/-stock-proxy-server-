@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-12-04-D(盤前選股多一區「⭐我的追蹤」:網頁個股的追蹤清單也算多空觀察價與三關,/api/dt/watch;使用者 12/04 08:14)
+// 版本:2026-12-04-E(盤前選股加「📋電腦追蹤清單」:讀手機網頁上傳的 dt_track.json,/api/dt/track;追蹤分析上限 60 檔;使用者 12/04 08:23)
+// 前版:2026-12-04-D(盤前選股多一區「⭐我的追蹤」:網頁個股的追蹤清單也算多空觀察價與三關,/api/dt/watch;使用者 12/04 08:14)
 // 前版:2026-12-04-C(盤前選股先讀電腦每日報表上傳的 dt_data.json,讀不到或超過 4 天才自己抓;三關優先用電腦官方日 K(60 天以上),不足用 Yahoo;使用者 12/04 07:56)
 // 前版:2026-12-04-B(當沖網頁加三關過濾:MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;選股標示過幾關、做空三條件都符合才列、檢討只模擬過關的;使用者 12/04 07:47)
 // 前版:2026-12-04-A(新增⚡當沖分析網頁 /daytrade.html 用的 /api/dt/*:登入、盤前選股、盤中單檔、收盤檢討、AI;密碼共用 ADMIN_USER/ADMIN_PASS)
@@ -1907,10 +1908,26 @@ app.get('/api/dt/screen', dtAuth, async (req, res) => {
   return res.json(data);
 });
 
+// 【2026-12-04-E】📋電腦追蹤清單:手機網頁上傳的 dt_track.json(電腦「共用設定\追蹤股票清單.txt」的代號;使用者 12/04 08:23 要按一下就跑)
+const DT_TRACK_URL = process.env.DT_TRACK_URL || DT_PC_URL.replace(/dt_data\.json$/, 'dt_track.json');
+let dtTrackCache = { at: 0, data: null, err: null };
+app.get('/api/dt/track', dtAuth, async (req, res) => {
+  if (!(dtTrackCache.data && Date.now() - dtTrackCache.at < 10 * 60 * 1000) || req.query.refresh) {
+    try {
+      const r = await fetch(`${DT_TRACK_URL}?t=${Date.now()}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const codes = [...new Set((j.codes || []).map((c) => String(c).trim().toUpperCase()).filter((c) => /^\d{4,6}[A-Z]?$/.test(c)))];
+      if (!codes.length) throw new Error('清單是空的');
+      dtTrackCache = { at: Date.now(), data: { codes, updatedAt: j.updatedAt || null }, err: null };
+    } catch (e) { return res.json({ codes: [], error: `讀不到電腦的追蹤清單(${e.message});請在電腦雙擊「手機網頁-立即上傳」或等每日報表跑完` }); }
+  }
+  return res.json(dtTrackCache.data);
+});
 // 【2026-12-04-D】⭐我的追蹤:網頁個股的追蹤清單(瀏覽器存的 tw_stock_watchlist)也列在盤前選股(使用者 12/04 08:14);
 //   不套選股門檻,每檔都算多空觀察價與三關,另外寫出為什麼沒進選股名單。行情先用電腦每日報表資料,沒有再用 Yahoo 日 K
 app.get('/api/dt/watch', dtAuth, async (req, res) => {
-  const codes = [...new Set(String(req.query.codes || '').split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^\d{4,6}[A-Z]?$/.test(s)))].slice(0, 40);
+  const codes = [...new Set(String(req.query.codes || '').split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^\d{4,6}[A-Z]?$/.test(s)))].slice(0, 60);
   if (!codes.length) return res.json({ items: [], notes: ['沒有追蹤股票'] });
   const pc = await getDtPcData();
   const pcd = pc.data && pc.data.ageHours != null && pc.data.ageHours <= 96 ? pc.data : null;
