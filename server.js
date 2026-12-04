@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-12-04-C(盤前選股先讀電腦每日報表上傳的 dt_data.json,讀不到或超過 4 天才自己抓;三關優先用電腦官方日 K(60 天以上),不足用 Yahoo;使用者 12/04 07:56)
+// 版本:2026-12-04-D(盤前選股多一區「⭐我的追蹤」:網頁個股的追蹤清單也算多空觀察價與三關,/api/dt/watch;使用者 12/04 08:14)
+// 前版:2026-12-04-C(盤前選股先讀電腦每日報表上傳的 dt_data.json,讀不到或超過 4 天才自己抓;三關優先用電腦官方日 K(60 天以上),不足用 Yahoo;使用者 12/04 07:56)
 // 前版:2026-12-04-B(當沖網頁加三關過濾:MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;選股標示過幾關、做空三條件都符合才列、檢討只模擬過關的;使用者 12/04 07:47)
 // 前版:2026-12-04-A(新增⚡當沖分析網頁 /daytrade.html 用的 /api/dt/*:登入、盤前選股、盤中單檔、收盤檢討、AI;密碼共用 ADMIN_USER/ADMIN_PASS)
 // 前版:2026-11-28-E(新增 /api/twse/limitdown 上市跌停家數,用證交所每日收盤行情,比 OpenAPI 快更新)
@@ -1749,6 +1750,7 @@ async function dtFetchYahooDaily(sym) {
       const bars = rs.timestamp.map((t, i) => ({ date: dtTaipeiDate(t), o: q.open?.[i], h: q.high?.[i], l: q.low?.[i], c: q.close?.[i], v: q.volume?.[i] || 0 })).filter((b) => b.c != null && b.h != null && b.l != null);
       const byDate = new Map(); for (const b of bars) byDate.set(b.date, b); // 同一天只留最後一筆
       const data = [...byDate.values()];
+      data.name = rs.meta?.shortName || rs.meta?.longName || ''; data.market = s.endsWith('.TWO') ? '上櫃' : '上市';
       dtDailyCache.set(sym, { at: Date.now(), data });
       if (dtDailyCache.size > 300) dtDailyCache.delete(dtDailyCache.keys().next().value);
       return data;
@@ -1775,38 +1777,47 @@ async function dtMarketTrend(o) {
 async function dtMapLimit(items, limit, fn) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) { const k = i++; try { out[k] = await fn(items[k], k); } catch (e) { out[k] = null; } } })); return out; }
 
 // 盤前選股核心(純計算,方便測試):依昨天(最近一個交易日)的收盤行情挑前 N 檔
+// 一檔股票的盤前卡片(純計算)。strict=true 時套用選股門檻(不合就回 null);追蹤清單用 strict=false,只算不篩,另外附上「為什麼不在選股名單」
+function dtMakePick(s, dayTrade, strict) {
+  const prev = s.close - s.chg;
+  if (!(prev > 0) || !(s.high > 0) || !(s.low > 0)) return null;
+  const lots = (s.vol || 0) / 1000;
+  const value = s.value || (s.vol || 0) * s.close;           // 元
+  const why = [];
+  if (s.close < 10 || s.close > 2000) why.push(`股價 ${s.close} 不在 10~2000`);
+  if (lots < 3000) why.push(`成交量 ${Math.round(lots)} 張不到 3000`);
+  if (value < 2e8) why.push(`成交值 ${dtRound(value / 1e8, 1)} 億不到 2 億`);
+  let dtOk = null, dtShort = null, dtRatio = null;
+  if (s.market === '上市' && dayTrade) {
+    const hit = dayTrade[s.code];
+    if (!hit) { dtOk = false; why.push('不在證交所當沖標的清單'); } else {
+      dtOk = true; dtShort = !hit.suspended;
+      if (hit.shares > 0 && s.vol > 0) dtRatio = (hit.shares / s.vol) * 100;
+    }
+  }
+  const range = s.high - s.low;
+  const amp = (range / prev) * 100;
+  const chgPct = (s.chg / prev) * 100;
+  if (Math.abs(chgPct) >= 9.5) why.push('昨天漲跌停');                // 漲跌停鎖住的隔天常常開盤就跳空,不列入
+  if (strict && why.length) return null;
+  const pos = range > 0 ? (s.close - s.low) / range : 0.5;
+  const score = amp * 2 + Math.min(dtRatio == null ? 25 : dtRatio, 60) / 10 + Math.log10(value / 1e8 + 1) * 3 + Math.abs(chgPct) * 0.5;
+  const bias = pos >= 0.7 && chgPct > 0 ? '偏多' : pos <= 0.3 && chgPct < 0 ? '偏空' : '中性';
+  const P = (s.high + s.low + s.close) / 3;
+  return {
+    code: s.code, name: s.name, market: s.market, close: s.close, chgPct: dtRound(chgPct), amp: dtRound(amp), lots: Math.round(lots), valueYi: dtRound(value / 1e8, 1),
+    dtRatio: dtRound(dtRatio, 1), dtOk, dtShort, pos: dtRound(pos), bias, score: dtRound(score, 1), notInScreen: why,
+    high: s.high, low: s.low, pivot: dtToTick(P),
+    longEntry: dtToTick(s.high, 'up'), longStop: dtToTick(P, 'down'), longTarget: dtToTick(s.high + range * 0.5, 'up'),
+    shortEntry: dtToTick(s.low, 'down'), shortStop: dtToTick(P, 'up'), shortTarget: dtToTick(s.low - range * 0.5, 'down'),
+  };
+}
 function dtScreen(listed, otc, dayTrade, topN = 20) {
   const all = [];
   for (const s of [...(listed || []), ...(otc || [])]) {
-    const prev = s.close - s.chg;
-    if (!(prev > 0) || !(s.high > 0) || !(s.low > 0) || !(s.vol > 0)) continue;
-    const lots = s.vol / 1000;
-    const value = s.value || s.vol * s.close;           // 元
-    if (s.close < 10 || s.close > 2000 || lots < 3000 || value < 2e8) continue; // 太便宜、太貴或量太小不適合當沖
-    let dtOk = null, dtShort = null, dtRatio = null;
-    if (s.market === '上市') {
-      if (!dayTrade) { dtOk = null; } else {
-        const hit = dayTrade[s.code];
-        if (!hit) continue;                               // 上市股不在當沖標的清單 → 不能當沖
-        dtOk = true; dtShort = !hit.suspended;
-        if (hit.shares > 0) dtRatio = (hit.shares / s.vol) * 100;
-      }
-    }
-    const range = s.high - s.low;
-    const amp = (range / prev) * 100;
-    const chgPct = (s.chg / prev) * 100;
-    if (Math.abs(chgPct) >= 9.5) continue;                // 漲跌停鎖住的隔天常常開盤就跳空,不列入
-    const pos = range > 0 ? (s.close - s.low) / range : 0.5;
-    const score = amp * 2 + Math.min(dtRatio == null ? 25 : dtRatio, 60) / 10 + Math.log10(value / 1e8 + 1) * 3 + Math.abs(chgPct) * 0.5;
-    const bias = pos >= 0.7 && chgPct > 0 ? '偏多' : pos <= 0.3 && chgPct < 0 ? '偏空' : '中性';
-    const P = (s.high + s.low + s.close) / 3;
-    all.push({
-      code: s.code, name: s.name, market: s.market, close: s.close, chgPct: dtRound(chgPct), amp: dtRound(amp), lots: Math.round(lots), valueYi: dtRound(value / 1e8, 1),
-      dtRatio: dtRound(dtRatio, 1), dtOk, dtShort, pos: dtRound(pos), bias, score: dtRound(score, 1),
-      high: s.high, low: s.low, pivot: dtToTick(P),
-      longEntry: dtToTick(s.high, 'up'), longStop: dtToTick(P, 'down'), longTarget: dtToTick(s.high + range * 0.5, 'up'),
-      shortEntry: dtToTick(s.low, 'down'), shortStop: dtToTick(P, 'up'), shortTarget: dtToTick(s.low - range * 0.5, 'down'),
-    });
+    if (s.market === '上市' && dayTrade && !dayTrade[s.code]) continue;   // 上市股不在當沖標的清單 → 不能當沖
+    const p = dtMakePick(s, dayTrade, true);
+    if (p) all.push(p);
   }
   all.sort((a, b) => b.score - a.score);
   return all.slice(0, topN);
@@ -1845,10 +1856,10 @@ async function getDtPcData() {
   return dtPcCache;
 }
 // 三關:官方日 K 有 60 天以上就用它;不足就用 Yahoo 6 個月日 K;Yahoo 也拿不到才用不足 60 天的官方日 K(MACD 可能有誤差)
-async function dtGatesPreferPc(code, pcHist, upTo) {
-  const h = pcHist && pcHist[code] ? pcHist[code].filter((b) => !upTo || b.date <= upTo) : [];
+async function dtGatesPreferPc(code, pcHist, upTo, before) {
+  const h = pcHist && pcHist[code] ? pcHist[code].filter((b) => (!upTo || b.date <= upTo) && (!before || b.date < before)) : [];
   if (h.length >= 60) { const g = dtThreeGates(h); if (g.ok) g.src = `電腦官方日 K ${h.length} 天`; return g; }
-  const y = await dtGatesFor(code, { upTo }).catch(() => null);
+  const y = await dtGatesFor(code, { upTo, before }).catch(() => null);
   if (y && y.ok) { y.src = `Yahoo 日 K(電腦官方日 K 只有 ${h.length} 天,還不夠算 MACD)`; return y; }
   if (h.length >= 40) { const g = dtThreeGates(h); if (g.ok) g.src = `電腦官方日 K ${h.length} 天(不到 60 天,MACD 可能有誤差)`; return g; }
   return y || { ok: false, note: '日 K 不足,三關無法判斷' };
@@ -1894,6 +1905,36 @@ app.get('/api/dt/screen', dtAuth, async (req, res) => {
   const data = { date: dataDate, otcDate: otc && otc.date, source, market, picks, notes, fetchedAt: new Date().toISOString() };
   if (!forceLive) dtScreenCache = { at: Date.now(), data };
   return res.json(data);
+});
+
+// 【2026-12-04-D】⭐我的追蹤:網頁個股的追蹤清單(瀏覽器存的 tw_stock_watchlist)也列在盤前選股(使用者 12/04 08:14);
+//   不套選股門檻,每檔都算多空觀察價與三關,另外寫出為什麼沒進選股名單。行情先用電腦每日報表資料,沒有再用 Yahoo 日 K
+app.get('/api/dt/watch', dtAuth, async (req, res) => {
+  const codes = [...new Set(String(req.query.codes || '').split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^\d{4,6}[A-Z]?$/.test(s)))].slice(0, 40);
+  if (!codes.length) return res.json({ items: [], notes: ['沒有追蹤股票'] });
+  const pc = await getDtPcData();
+  const pcd = pc.data && pc.data.ageHours != null && pc.data.ageHours <= 96 ? pc.data : null;
+  const rowMap = {}; if (pcd) for (const r of [...pcd.listed, ...pcd.otc]) rowMap[r.code] = r;
+  let dt = pcd ? pcd.dayTrade : null;
+  if (!dt) { try { const c = await getTwseDayTradeCached(); dt = c.dict; } catch (e) { /* 略過 */ } }
+  const dataDate = pcd ? pcd.twseDate : null;
+  const items = await dtMapLimit(codes, 5, async (code) => {
+    let s = rowMap[code] ? { ...rowMap[code] } : null, src = '電腦每日報表';
+    let y = null;
+    if (!s) {
+      y = await dtFetchYahooDaily(code);
+      if (!y || y.length < 2) return { code, error: '查不到行情' };
+      const b = y[y.length - 1], p = y[y.length - 2];
+      s = { code, name: y.name || '', market: y.market, open: b.o, high: b.h, low: b.l, close: b.c, chg: b.c - p.c, vol: b.v, value: null };
+      src = `Yahoo 日 K(${b.date})`;
+    }
+    const pick = dtMakePick(s, s.market === '上市' ? dt : null, false);
+    if (!pick) return { code, name: s.name, error: '行情不完整' };
+    const g = await dtGatesPreferPc(code, pcd ? pcd.hist : null, dataDate || (y ? y[y.length - 1].date : undefined));
+    pick.gates = g && g.ok ? g : null; pick.gatesNote = g && !g.ok ? g.note : null; pick.src = src;
+    return pick;
+  });
+  return res.json({ items, source: pcd ? `電腦每日報表(${String(pcd.generatedAt || '').replace('T', ' ').slice(0, 16)} 產生)` : '主機即時抓取(Yahoo 日 K)', date: dataDate, fetchedAt: new Date().toISOString() });
 });
 
 // Yahoo 5 分 K(最近 5 個交易日),依台北日期分組
@@ -2011,22 +2052,25 @@ function dtSimulate(bars, allowShort, allowLong = true) {
   return { action: pos.side, entry: pos.entry, exit: pos.exit, inAt: pos.inAt, outAt: pos.outAt, why: pos.why, gross, fee, tax, net: gross - fee - tax, orh: st.orh, orl: st.orl };
 }
 app.get('/api/dt/review', dtAuth, async (req, res) => {
-  const codes = String(req.query.codes || '').split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^\d{4,6}[A-Z]?$/.test(s)).slice(0, 30);
+  // 【2026-12-04-D】選股名單加追蹤清單最多 60 檔,同時查 5 檔;三關跟選股一樣優先用電腦官方日 K
+  const codes = [...new Set(String(req.query.codes || '').split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^\d{4,6}[A-Z]?$/.test(s)))].slice(0, 60);
   if (!codes.length) return res.status(400).json({ error: '沒有要檢討的股票代號' });
-  let dt = null; try { const c = await getTwseDayTradeCached(); dt = c.dict; } catch (e) { /* 略過 */ }
-  const results = [];
-  for (const code of codes) {
+  const pc = await getDtPcData();
+  const pcd = pc.data && pc.data.ageHours != null && pc.data.ageHours <= 96 ? pc.data : null;
+  let dt = pcd ? pcd.dayTrade : null;
+  if (!dt) { try { const c = await getTwseDayTradeCached(); dt = c.dict; } catch (e) { /* 略過 */ } }
+  const results = (await dtMapLimit(codes, 5, async (code) => {
     const y = await dtFetchYahoo5m(code, '1d');
-    if (!y) { results.push({ code, action: '查不到資料' }); continue; }
+    if (!y) return { code, action: '查不到資料' };
     const days = dtGroupDays(y.bars); const d = days[days.length - 1];
     const canShort = y.market === '上市' ? !!(dt && dt[code] && !dt[code].suspended) : true;
     // 【2026-12-04-B】只模擬三關有過的:做多要三關全過;做空要頂背離+MACD 死叉+KD 跌破 80 都符合(而且能先賣)
-    const g = await dtGatesFor(code, { before: d.date }).catch(() => null);
+    const g = await dtGatesPreferPc(code, pcd ? pcd.hist : null, undefined, d.date).catch(() => null);
     const allowLong = !!(g && g.ok && g.long.all), allowShort = !!(g && g.ok && g.short.all && canShort);
     const base = { code, name: y.meta.shortName || '', market: y.market, date: d.date, allowShort, allowLong, gatesPass: g && g.ok ? g.long.pass : null, shortNote: allowShort && y.market === '上櫃' ? '上櫃股假設可以先賣,實際以券商為準' : '' };
-    if (!allowLong && !allowShort) { results.push({ ...base, action: '三關沒過', why: g && g.ok ? `做多三關過 ${g.long.pass}/3(${g.long.why.filter((w, i) => ![g.long.g1, g.long.g2, g.long.g3][i]).join(';')});做空條件:${g.short.why}` : `三關無法判斷:${(g && g.note) || '查不到日 K'}` }); continue; }
-    results.push({ ...base, ...dtSimulate(d.bars, allowShort, allowLong) });
-  }
+    if (!allowLong && !allowShort) return ({ ...base, action: '三關沒過', why: g && g.ok ? `做多三關過 ${g.long.pass}/3(${g.long.why.filter((w, i) => ![g.long.g1, g.long.g2, g.long.g3][i]).join(';')});做空條件:${g.short.why}` : `三關無法判斷:${(g && g.note) || '查不到日 K'}` });
+    return { ...base, ...dtSimulate(d.bars, allowShort, allowLong) };
+  })).map((r, i) => r || { code: codes[i], action: '查詢失敗' });
   const traded = results.filter((r) => r.net != null);
   const sum = traded.reduce((a, r) => a + r.net, 0);
   return res.json({ results, summary: { count: results.length, traded: traded.length, win: traded.filter((r) => r.net > 0).length, net: sum }, rule: '只模擬三關有過的(做多:MACD、KD、RSI 三關全過;做空:頂背離+MACD 死亡交叉+KD 跌破 80 都符合);開盤 15 分鐘區間突破法:站上區間高且在均價線之上做多、跌破區間低且在均價線之下做空;停損在區間另一邊;沒停損就收盤前出場;每檔 1 張、手續費 0.1425% 打 6 折(最低 20 元)、當沖證交稅 0.15%', fetchedAt: new Date().toISOString() });
