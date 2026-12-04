@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>⚡當沖分析</title>
+<!-- 版本 2026-12-04-C:盤前選股顯示資料來源(電腦每日報表或主機即時抓取)。前版 2026-12-04-B:加三關過濾(MACD 零軸與柱狀體、KD 鈍化後方向、RSI 背離;使用者 12/04 07:47 提供的文章當基礎)。前版 2026-12-04-A:當沖分析網頁(使用者 12/04 指定:盤前選股、盤中單檔、收盤檢討;做多做空;AI;密碼共用 ADMIN_USER/ADMIN_PASS) -->
+<style>
+  :root { --bg:#0e1116; --card:#161b22; --raised:#1c2229; --border:rgba(255,255,255,0.08); --gold:#d4a24c; --up:#ff5252; --down:#2ecc71; --blue:#4da6ff; --orange:#ffab5c; --text:#f0f0ec; --sub:#b8c0cc; --muted:#8a93a3; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif; font-size:15px; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--border); padding:10px 14px 0; }
+  h1 { margin:0 0 8px; font-size:20px; color:var(--gold); }
+  .tabs { display:flex; gap:6px; }
+  .tab { flex:1; padding:9px 4px; text-align:center; border-radius:8px 8px 0 0; background:var(--card); color:var(--muted); cursor:pointer; border:1px solid var(--border); border-bottom:none; font-size:14px; }
+  .tab.on { background:var(--raised); color:var(--gold); font-weight:bold; }
+  main { max-width:960px; margin:0 auto; padding:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin:10px 0; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input { background:var(--raised); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font-size:15px; }
+  button { background:var(--gold); color:#1a1408; border:none; border-radius:8px; padding:9px 14px; font-size:14px; font-weight:bold; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--gold); border:1px solid #8a6b32; }
+  button:disabled { opacity:.5; cursor:default; }
+  .muted { color:var(--muted); font-size:13px; }
+  .note { color:var(--muted); font-size:12.5px; line-height:1.6; }
+  .up { color:var(--up); } .down { color:var(--down); } .warn { color:var(--orange); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:8px; }
+  .pick { background:var(--raised); border-radius:10px; padding:10px 12px; border-left:4px solid var(--muted); cursor:pointer; }
+  .pick.bull { border-left-color:var(--up); } .pick.bear { border-left-color:var(--down); }
+  .pick .t { display:flex; justify-content:space-between; font-weight:bold; }
+  .kv { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:6px; }
+  .kv div { background:var(--raised); border-radius:8px; padding:7px 9px; }
+  .kv b { display:block; font-size:16px; margin-top:2px; }
+  .sig { font-size:20px; font-weight:bold; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  th, td { padding:6px 5px; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:normal; }
+  td.n { text-align:right; white-space:nowrap; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; margin-right:4px; }
+  .pill.bull { background:rgba(255,82,82,.15); color:var(--up); } .pill.bear { background:rgba(46,204,113,.15); color:var(--down); } .pill.mid { background:rgba(138,147,163,.18); color:var(--sub); }
+  .ai span { display:block; margin:4px 0; }
+  #loginBox { max-width:360px; margin:60px auto; }
+  .hide { display:none !important; }
+  svg text { fill:var(--muted); font-size:10px; }
+</style>
+</head>
+<body>
+<div id="loginBox" class="card">
+  <h1>⚡當沖分析</h1>
+  <p class="muted">請輸入帳號密碼(跟網頁個股的管理員帳密相同)</p>
+  <div class="row"><input id="lu" placeholder="帳號" autocomplete="username" style="flex:1"></div>
+  <div class="row" style="margin-top:8px"><input id="lp" type="password" placeholder="密碼" autocomplete="current-password" style="flex:1"></div>
+  <div class="row" style="margin-top:10px"><button id="lb" style="flex:1">登入</button></div>
+  <p id="lmsg" class="warn"></p>
+  <p class="note">第一次打開或閒置 15 分鐘後,主機要 20~30 秒喚醒,請耐心等一下。</p>
+</div>
+
+<div id="app" class="hide">
+<header>
+  <h1>⚡當沖分析 <span class="muted" id="clock"></span></h1>
+  <div class="tabs">
+    <div class="tab on" data-t="pre">🌅 盤前選股</div>
+    <div class="tab" data-t="live">⚡ 盤中單檔</div>
+    <div class="tab" data-t="rev">📊 收盤檢討</div>
+  </div>
+</header>
+<main>
+  <!-- 盤前選股 -->
+  <section id="t-pre">
+    <div class="card">
+      <div class="row"><button id="preBtn">挑選今天的當沖候選股</button><span class="muted" id="preMsg"></span></div>
+      <p class="note">依最近一個交易日的收盤行情,從上市、上櫃可當沖的股票裡挑前 20 檔:股價 10~2000 元、成交量 3000 張以上、成交值 2 億以上,依振幅、當沖比率、成交值、漲跌幅排序;漲跌停的不列。<br>傾向:收在當天高檔且上漲=偏多、收在低檔且下跌=偏空。多方觀察價=昨天高點,空方觀察價=昨天低點,停損=樞紐價。點一檔可以看盤中即時。<br><b>三關過濾</b>(用日 K,當成「今天能不能做」的過濾,不是預測):①MACD 在零軸上方、柱狀體由負轉正或正值擴大(零軸下方的交叉只是反彈);②KD 在 80 以上鈍化=強勢但不追,等第一次跌出 80 量縮拉回,或 MACD 在零軸上方時 K 在 50 附近黃金交叉;③RSI 沒有頂背離。三關全過才做多,少一關就不做。做空要頂背離+MACD 死亡交叉+KD 跌破 80 三個都符合。</p>
+    </div>
+    <div id="preNotes" class="note"></div>
+    <div id="preList" class="grid"></div>
+  </section>
+
+  <!-- 盤中單檔 -->
+  <section id="t-live" class="hide">
+    <div class="card">
+      <div class="row">
+        <input id="lvCode" placeholder="股票代號,例如 2330" inputmode="numeric" style="width:180px">
+        <button id="lvBtn">查詢</button>
+        <label class="muted"><input type="checkbox" id="lvAuto" checked> 盤中每 60 秒自動更新</label>
+      </div>
+      <p class="note">判斷方式:前 15 分鐘的高低點叫「開盤區間」。價格在均價線(VWAP)之上又突破開盤區間高點=偏多;在均價線之下又跌破開盤區間低點=偏空;其他=觀望。量比=今天到目前的量 ÷ 前幾天同一時間的平均量。</p>
+    </div>
+    <div id="lvOut"></div>
+  </section>
+
+  <!-- 收盤檢討 -->
+  <section id="t-rev" class="hide">
+    <div class="card">
+      <div class="row">
+        <input id="rvCodes" placeholder="代號,用逗號分開(空白=用今天的選股名單)" style="flex:1;min-width:220px">
+        <button id="rvBtn">開始檢討</button>
+      </div>
+      <p class="note" id="rvHint"></p>
+      <p class="note">進出場時間是那根 5 分 K 的開始時間(用那根的收盤價計算)。<br>只模擬三關有過的股票(做多三關全過、做空三條件都符合),沒過的顯示「三關沒過」不進場。<br>檢討方法:開盤 15 分鐘區間突破法。之後第一根 5 分 K 收盤站上區間高、又在均價線之上就做多;跌破區間低、又在均價線之下就做空(不能先賣後買的只看做多)。停損在區間另一邊,沒停損就用最後一根收盤出場。每檔 1 張,手續費 0.1425% 打 6 折(每筆最低 20 元),當沖證交稅 0.15%。這只是事後模擬,不代表實際成交價。</p>
+    </div>
+    <div id="rvOut"></div>
+  </section>
+  <p class="note" style="text-align:center;margin:24px 0">本頁只整理公開資料與規則式參考,不是投資建議。當沖風險很高,請自行判斷。<br>三關過濾參考網路文章的公開技術分析用法;網路上叫你加 LINE 進群、報明牌的多半是投資詐騙,請小心。</p>
+</main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (x, d = 2) => (x == null || !isFinite(x) ? '—' : Number(x).toLocaleString('zh-TW', { minimumFractionDigits: 0, maximumFractionDigits: d }));
+const pct = (x) => (x == null ? '—' : `<span class="${x > 0 ? 'up' : x < 0 ? 'down' : ''}">${x > 0 ? '+' : ''}${fmt(x)}%</span>`);
+const money = (x) => (x == null ? '—' : `<span class="${x > 0 ? 'up' : x < 0 ? 'down' : ''}">${x > 0 ? '+' : ''}${fmt(x, 0)}</span>`);
+const biasPill = (b) => `<span class="pill ${b === '偏多' || b === '做多' ? 'bull' : b === '偏空' || b === '做空' ? 'bear' : 'mid'}">${esc(b)}</span>`;
+let token = null;
+try { token = sessionStorage.getItem('dtToken'); } catch (e) { /* 無痕模式 */ }
+
+async function api(path, opt = {}) {
+  const r = await fetch(path, { ...opt, headers: { 'Content-Type': 'application/json', 'x-dt-token': token || '', ...(opt.headers || {}) } });
+  if (r.status === 401) { logout('登入已過期,請重新登入'); throw new Error('請重新登入'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function logout(msg) { token = null; try { sessionStorage.removeItem('dtToken'); } catch (e) { } $('app').classList.add('hide'); $('loginBox').classList.remove('hide'); $('lmsg').textContent = msg || ''; }
+async function login() {
+  $('lb').disabled = true; $('lmsg').textContent = '登入中…(主機喚醒可能要 20~30 秒)';
+  try {
+    const r = await fetch('/api/dt/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: $('lu').value.trim(), pass: $('lp').value }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    token = j.token; try { sessionStorage.setItem('dtToken', token); } catch (e) { }
+    $('lp').value = ''; showApp();
+  } catch (e) { $('lmsg').textContent = e.message; }
+  $('lb').disabled = false;
+}
+$('lb').onclick = login; $('lp').onkeydown = (e) => { if (e.key === 'Enter') login(); };
+function showApp() { $('loginBox').classList.add('hide'); $('app').classList.remove('hide'); updateHint(); }
+if (token) showApp();
+
+document.querySelectorAll('.tab').forEach((t) => t.onclick = () => switchTab(t.dataset.t));
+function switchTab(n) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.t === n));
+  ['pre', 'live', 'rev'].forEach((k) => $('t-' + k).classList.toggle('hide', k !== n));
+  if (n === 'rev') updateHint();
+}
+function taipeiNow() { const p = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date()); const g = (k) => p.find((x) => x.type === k).value; return { wd: g('weekday'), m: +g('hour') * 60 + +g('minute') }; }
+function isTrading() { const n = taipeiNow(); return !['Sat', 'Sun'].includes(n.wd) && n.m >= 9 * 60 && n.m <= 13 * 60 + 35; }
+setInterval(() => { $('clock').textContent = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()) + (isTrading() ? ' 盤中' : ''); }, 1000);
+
+// ---------- 盤前選股 ----------
+function savePicks(d) { try { localStorage.setItem('dtPicks', JSON.stringify({ date: d.date, savedAt: Date.now(), codes: d.picks.map((p) => p.code) })); } catch (e) { } }
+function loadPicks() { try { return JSON.parse(localStorage.getItem('dtPicks') || 'null'); } catch (e) { return null; } }
+$('preBtn').onclick = async () => {
+  $('preBtn').disabled = true; $('preMsg').textContent = '抓取中…';
+  try {
+    const d = await api('/api/dt/screen');
+    savePicks(d);
+    $('preMsg').textContent = `資料日期 ${d.date || '—'}(共 ${d.picks.length} 檔)|來源:${d.source || '—'}`;
+    $('preNotes').innerHTML = (d.notes || []).map((n) => `⚠️${esc(n)}`).join('<br>');
+    $('preList').innerHTML = d.picks.map((p, i) => `
+      <div class="pick ${p.bias === '偏多' ? 'bull' : p.bias === '偏空' ? 'bear' : ''}" data-code="${esc(p.code)}">
+        <div class="t"><span>${i + 1}. ${esc(p.code)} ${esc(p.name)} <span class="muted">${esc(p.market)}</span></span>${biasPill(p.bias)}</div>
+        <div class="muted" style="margin:4px 0">收 ${fmt(p.close)} ${pct(p.chgPct)}|振幅 ${fmt(p.amp)}%|${fmt(p.lots, 0)} 張|${fmt(p.valueYi, 1)} 億${p.dtRatio != null ? `|當沖比率 ${fmt(p.dtRatio, 1)}%` : ''}</div>
+        ${gatesHtml(p.gates, p.gatesNote)}
+        <div>🔴多方:站上 <b>${fmt(p.longEntry)}</b> 看 ${fmt(p.longTarget)},停損 ${fmt(p.longStop)}${p.gates && !p.gates.long.all ? ' <span class="muted">(三關沒全過,不做)</span>' : ''}</div>
+        ${p.gates && p.gates.short.all ? `<div>🟢空方:跌破 <b>${fmt(p.shortEntry)}</b> 看 ${fmt(p.shortTarget)},停損 ${fmt(p.shortStop)}${p.dtShort === false ? ' <span class="warn">(暫停先賣後買,不能做空)</span>' : p.market === '上櫃' ? ' <span class="muted">(先賣請以券商為準)</span>' : ''}</div>` : ''}
+      </div>`).join('');
+    document.querySelectorAll('.pick').forEach((el) => el.onclick = () => { $('lvCode').value = el.dataset.code; switchTab('live'); loadLive(); });
+  } catch (e) { $('preMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
+  $('preBtn').disabled = false;
+};
+
+// ---------- 三關顯示 ----------
+function gatesHtml(g, note, full) {
+  if (!g) return `<div class="muted">三關:${esc(note || '無法判斷')}</div>`;
+  const L = g.long; const mark = (b) => (b ? '✅' : '❌');
+  const head = L.all ? '<b class="up">✅三關全過・可以做多</b>' : g.short.all ? '<b class="down">✅做空三條件都符合</b>' : `<b class="muted">做多過 ${L.pass}/3 關・不做</b>`;
+  const line = `${head} <span class="muted">做多 ${mark(L.g1)}MACD ${mark(L.g2)}KD ${mark(L.g3)}RSI</span>`;
+  if (!full) return `<div style="margin:2px 0 4px">${line}<details class="note"><summary>為什麼</summary>①${esc(L.why[0])}<br>②${esc(L.why[1])}<br>③${esc(L.why[2])}<br>做空:${esc(g.short.why)}</details></div>`;
+  return `<div style="margin-bottom:6px">${line}</div><table>
+    <tr><td>${mark(L.g1)}</td><td>①MACD<div class="muted">DIF ${fmt(g.vals.dif)}、DEA ${fmt(g.vals.dea)}、柱狀體 ${fmt(g.vals.hist)}</div></td><td>${esc(L.why[0])}</td></tr>
+    <tr><td>${mark(L.g2)}</td><td>②KD<div class="muted">K ${fmt(g.vals.k, 0)}、D ${fmt(g.vals.d, 0)}</div></td><td>${esc(L.why[1])}</td></tr>
+    <tr><td>${mark(L.g3)}</td><td>③RSI<div class="muted">RSI ${fmt(g.vals.rsi, 0)}</div></td><td>${esc(L.why[2])}</td></tr>
+    <tr><td>${g.short.all ? '✅' : '—'}</td><td>做空條件</td><td>${esc(g.short.why)}${g.short.all ? '' : '(三個都符合才考慮做空)'}</td></tr></table>
+    <div class="note">用 ${esc(g.date)} 以前已完成的日 K 判斷;月線 ${fmt(g.vals.ma20)};${g.vals.volShrink == null ? '' : g.vals.volShrink ? '昨天量縮' : '昨天量沒有縮'}</div>`;
+}
+
+// ---------- 盤中單檔 ----------
+let lvTimer = null, lvLast = null;
+$('lvBtn').onclick = () => loadLive();
+$('lvCode').onkeydown = (e) => { if (e.key === 'Enter') loadLive(); };
+async function loadLive(silent) {
+  const code = $('lvCode').value.trim().toUpperCase();
+  if (!/^\d{4,6}[A-Z]?$/.test(code)) { $('lvOut').innerHTML = '<div class="card warn">請輸入正確的股票代號</div>'; return; }
+  if (!silent) $('lvOut').innerHTML = '<div class="card muted">查詢中…</div>';
+  try {
+    const d = await api('/api/dt/live/' + code);
+    lvLast = d; renderLive(d);
+  } catch (e) { if (!silent) $('lvOut').innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+  clearTimeout(lvTimer);
+  if ($('lvAuto').checked && isTrading()) lvTimer = setTimeout(() => loadLive(true), 60000);
+}
+function chartSvg(d) {
+  const bars = d.bars; if (!bars.length) return '';
+  const W = 640, H = 220, L = 46, R = 8, T = 10, B = 20;
+  const ps = bars.flatMap((b) => [b.h, b.l, b.vwap]).concat([d.orh, d.orl, d.prevClose]).filter((x) => x != null);
+  let lo = Math.min(...ps), hi = Math.max(...ps); if (hi === lo) { hi += 1; lo -= 1; }
+  const pad = (hi - lo) * 0.05; lo -= pad; hi += pad;
+  const n = 54; // 09:00~13:30 共 54 根 5 分 K
+  const x = (i) => L + (W - L - R) * (i + 0.5) / n, y = (p) => T + (H - T - B) * (hi - p) / (hi - lo);
+  const line = (k, col, w) => `<polyline fill="none" stroke="${col}" stroke-width="${w}" points="${bars.map((b, i) => `${x(i).toFixed(1)},${y(b[k]).toFixed(1)}`).join(' ')}"/>`;
+  const hl = (p, col, label) => p == null ? '' : `<line x1="${L}" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="${col}" stroke-dasharray="4 3" stroke-width="1"/><text x="2" y="${y(p) + 3}" style="fill:${col}">${label}</text>`;
+  const candles = bars.map((b, i) => { const up = b.c >= (b.o == null ? b.c : b.o); const col = up ? '#ff5252' : '#2ecc71'; const o = b.o == null ? b.c : b.o; return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/><rect x="${x(i) - 3}" y="${Math.min(y(o), y(b.c))}" width="6" height="${Math.max(1, Math.abs(y(o) - y(b.c)))}" fill="${col}"/>`; }).join('');
+  const ticks = [0, 12, 24, 36, 48].map((i) => `<text x="${x(i) - 12}" y="${H - 4}">${['09:00', '10:00', '11:00', '12:00', '13:00'][i / 12]}</text>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">${hl(d.prevClose, '#8a93a3', '昨收')}${hl(d.orh, '#ffab5c', '區高')}${hl(d.orl, '#ffab5c', '區低')}${candles}${line('vwap', '#4da6ff', 1.5)}${ticks}</svg><div class="note">紅綠 K 棒=5 分 K;藍線=均價線 VWAP;橘虛線=開盤 15 分鐘區間;灰虛線=昨收</div>`;
+}
+function renderLive(d) {
+  const sigCls = d.signal === '偏多' ? 'up' : d.signal === '偏空' ? 'down' : '';
+  const dt = d.dayTrade ? (d.dayTrade.ok ? (d.dayTrade.short ? '可當沖、可先賣後買' : '可當沖,但暫停先賣後買(只能做多)') : '<span class="warn">不在證交所當沖標的清單</span>') : (d.market === '上櫃' ? '上櫃股:當沖資格以券商為準' : '當沖資格查不到,以券商為準');
+  $('lvOut').innerHTML = `
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><b style="font-size:18px">${esc(d.code)} ${esc(d.name)} <span class="muted">${esc(d.market)}</span></b>
+      <span class="muted">${d.isLive ? '🟢盤中即時(約有延遲)' : `⚠️這是 ${esc(d.date)} 的資料${d.isToday ? '(今天已收盤)' : '(不是今天)'}`}</span></div>
+      <div style="margin:8px 0"><span class="sig ${sigCls}">${esc(d.signal)}</span> <span class="muted">${(d.reason || []).map(esc).join(';')}</span></div>
+      <div class="muted">${dt}</div>
+    </div>
+    <div class="kv">
+      <div>現價<b class="${d.chgPct > 0 ? 'up' : d.chgPct < 0 ? 'down' : ''}">${fmt(d.last)}</b>${pct(d.chgPct)}</div>
+      <div>均價線VWAP<b>${fmt(d.vwap)}</b><span class="muted">${d.last >= d.vwap ? '價在線上' : '價在線下'}</span></div>
+      <div>開盤區間<b>${fmt(d.orl)}~${fmt(d.orh)}</b><span class="muted">${d.orDone ? '已確定' : '還在形成'}</span></div>
+      <div>量比<b>${d.volRatio == null ? '—' : fmt(d.volRatio)}</b><span class="muted">${fmt(d.volLots, 0)} 張</span></div>
+      <div>開/高/低<b>${fmt(d.open)}/${fmt(d.high)}/${fmt(d.low)}</b></div>
+      <div>振幅<b>${d.ampPct == null ? '—' : fmt(d.ampPct) + '%'}</b><span class="muted">昨收 ${fmt(d.prevClose)}</span></div>
+    </div>
+    <div class="card">${chartSvg(d)}</div>
+    <div class="card"><b>🚦三關過濾(今天能不能做)</b>${gatesHtml(d.gates, d.gatesNote, true)}${d.marketTrend ? `<div class="note" style="margin-top:4px">🌐${esc(d.marketTrend.text)}</div>` : ''}</div>
+    <div class="card">
+      <div>🔴<b>做多計畫</b>:站上 <b>${fmt(d.longPlan.entry)}</b> 進場,停損 ${fmt(d.longPlan.stop)},目標 ${fmt(d.longPlan.target)}</div>
+      ${d.gates && !d.gates.long.all ? '<div class="muted">(三關沒全過,照規則今天不做多)</div>' : ''}
+      ${d.gates && d.gates.short.all ? `<div style="margin-top:4px">🟢<b>做空計畫</b>:跌破 <b>${fmt(d.shortPlan.entry)}</b> 進場,停損 ${fmt(d.shortPlan.stop)},目標 ${fmt(d.shortPlan.target)}${d.dayTrade && d.dayTrade.ok && !d.dayTrade.short ? ' <span class="warn">(這檔不能先賣)</span>' : ''}</div>` : '<div style="margin-top:4px" class="muted">🟢做空:頂背離+MACD 死亡交叉+KD 跌破 80 沒有全部符合,不列做空計畫</div>'}
+      <p class="note">計畫價依開盤區間與均價線自動算出,目標=區間寬度的 1.5 倍。只是參考,不是買賣建議。</p>
+    </div>
+    <div class="card"><b>支撐壓力(由高到低)</b>
+      <table><tr><th>價位</th><th>名稱</th><th>距離現價</th></tr>${d.levels.map((l) => `<tr><td class="n ${l.kind === '壓力' ? 'up' : 'down'}">${fmt(l.p)}</td><td>${esc(l.name)}(${esc(l.kind)})</td><td class="n">${pct(l.distPct)}</td></tr>`).join('')}</table>
+    </div>
+    <div class="card"><div class="row"><button class="ghost" id="aiBtn">🤖 AI 當沖分析</button><span class="muted" id="aiMsg">按了才會用 AI 額度</span></div><div id="aiOut" class="ai"></div></div>`;
+  $('aiBtn').onclick = () => runAi(d);
+}
+async function runAi(d) {
+  $('aiBtn').disabled = true; $('aiMsg').textContent = 'AI 分析中…(約 10~30 秒)';
+  const ctx = [`股票:${d.code} ${d.name}(${d.market}),資料日 ${d.date}${d.isLive ? '(盤中)' : '(已收盤)'}`, `現價 ${d.last},漲跌 ${d.chgPct}%,開 ${d.open} 高 ${d.high} 低 ${d.low},昨收 ${d.prevClose}`,
+    `均價線VWAP ${d.vwap};開盤15分鐘區間 ${d.orl}~${d.orh}${d.orDone ? '' : '(還在形成)'};量比 ${d.volRatio};成交 ${d.volLots} 張;振幅 ${d.ampPct}%`,
+    `規則判斷:${d.signal}(${(d.reason || []).join(';')})`,
+    `三關過濾(日K):${d.gates ? `做多過 ${d.gates.long.pass}/3(${d.gates.long.why.join(';')});做空條件:${d.gates.short.why}` : '無法判斷'};${d.marketTrend ? d.marketTrend.text : ''}`, `支撐壓力:${d.levels.map((l) => `${l.name}${l.p}`).join('、')}`,
+    `當沖資格:${d.dayTrade ? (d.dayTrade.ok ? (d.dayTrade.short ? '可當沖可先賣' : '可當沖但暫停先賣') : '不在當沖標的清單') : '以券商為準'}`,
+    `最近 12 根 5 分 K(時間 收盤 量):${d.bars.slice(-12).map((b) => `${b.hm} ${b.c} ${Math.round((b.v || 0) / 1000)}張`).join(';')}`].join('\n');
+  try {
+    const r = await api('/api/dt/ai', { method: 'POST', body: JSON.stringify({ context: ctx }) });
+    if (!r.analysis) throw new Error(r.debug || 'AI 沒有回應');
+    $('aiOut').innerHTML = String(r.analysis).split('｜').map((s) => { const t = s.trim(); const c = /^🔴|^▲/.test(t) ? 'up' : /^🟢|^▼/.test(t) ? 'down' : /^⚠️/.test(t) ? 'warn' : ''; return `<span class="${c}">${esc(t)}</span>`; }).join('') + `<div class="note">${esc(r.engine || '')}${r.bias ? '|AI 判斷:' + esc(r.bias) : ''}</div>`;
+    $('aiMsg').textContent = '';
+  } catch (e) { $('aiMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; }
+  $('aiBtn').disabled = false;
+}
+
+// ---------- 收盤檢討 ----------
+function updateHint() {
+  const p = loadPicks();
+  $('rvHint').textContent = p && p.codes && p.codes.length ? `空白時會用你在這台裝置上次挑的選股名單(依 ${p.date} 收盤行情挑的 ${p.codes.length} 檔,挑選時間 ${new Date(p.savedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })})。` : '這台裝置還沒有選股名單:請先到「盤前選股」按一次,或直接輸入代號。';
+}
+$('rvBtn').onclick = async () => {
+  let codes = $('rvCodes').value.trim();
+  if (!codes) { const p = loadPicks(); codes = p && p.codes ? p.codes.join(',') : ''; }
+  if (!codes) { $('rvOut').innerHTML = '<div class="card warn">沒有要檢討的股票,請先到「盤前選股」按一次或輸入代號</div>'; return; }
+  $('rvBtn').disabled = true; $('rvOut').innerHTML = '<div class="card muted">檢討中…(每檔要查一次,20 檔約 20~40 秒)</div>';
+  try {
+    const d = await api('/api/dt/review?codes=' + encodeURIComponent(codes));
+    const s = d.summary;
+    $('rvOut').innerHTML = `
+      <div class="card"><div class="row" style="justify-content:space-between"><b>合計 ${s.traded}/${s.count} 檔有進場,賺 ${s.win} 檔</b><b style="font-size:18px">淨損益 ${money(s.net)} 元</b></div>
+      <p class="note">${esc(d.rule)}</p></div>
+      <div class="card" style="overflow-x:auto"><table>
+        <tr><th>股票</th><th>動作</th><th>進場</th><th>出場</th><th class="n">淨損益(元)</th></tr>
+        ${d.results.map((r) => `<tr><td>${esc(r.code)} ${esc(r.name || '')}<div class="muted">${esc(r.date || '')}</div></td>
+          <td>${r.net != null ? biasPill(r.action) : esc(r.action)}</td>
+          <td>${r.entry != null ? `${fmt(r.entry)}<div class="muted">${esc(r.inAt)}</div>` : '—'}</td>
+          <td>${r.exit != null ? `${fmt(r.exit)}<div class="muted">${esc(r.outAt)}</div>` : '—'}</td>
+          <td class="n">${r.net != null ? `${money(r.net)}<div class="muted">價差 ${fmt(r.gross, 0)}、費 ${fmt(r.fee, 0)}、稅 ${fmt(r.tax, 0)}</div>` : '—'}</td></tr>
+          <tr><td colspan="5" class="muted" style="border-bottom:1px solid rgba(255,255,255,.15)">${esc(r.why || '')}${r.shortNote ? ';' + esc(r.shortNote) : ''}</td></tr>`).join('')}
+      </table></div>`;
+  } catch (e) { $('rvOut').innerHTML = `<div class="card warn">${esc(e.message)}</div>`; }
+  $('rvBtn').disabled = false;
+};
+</script>
+</body>
+</html>
