@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-12-05-A(⚡當沖盤中頁上方加🌃美股夜盤報價:台積電ADR、輝達、超微、博通、美光、蘋果、QQQ、SOXX、SPY,/api/dt/us;美股 12/07 起 23 小時交易;使用者 12/05 06:04)
+// 版本:2026-12-07-A(Yahoo 沒有美股夜盤成交,改從 Nasdaq 官網免金鑰 1 分線補夜盤;使用者 12/07 21:44 選「找其他免費來源」)
+// 前一版:2026-12-05-A(⚡當沖盤中頁上方加🌃美股夜盤報價:台積電ADR、輝達、超微、博通、美光、蘋果、QQQ、SOXX、SPY,/api/dt/us;美股 12/07 起 23 小時交易;使用者 12/05 06:04)
 // 前版:2026-12-04-F(股名改中文:電腦資料、證交所收盤行情,沒有再查證交所基本市況報導;追蹤、盤中、檢討都適用;使用者 12/04 08:32)
 // 前版:2026-12-04-E(盤前選股加「📋電腦追蹤清單」:讀手機網頁上傳的 dt_track.json,/api/dt/track;追蹤分析上限 60 檔;使用者 12/04 08:23)
 // 前版:2026-12-04-D(盤前選股多一區「⭐我的追蹤」:網頁個股的追蹤清單也算多空觀察價與三關,/api/dt/watch;使用者 12/04 08:14)
@@ -2080,11 +2081,27 @@ function dtUsParse(json, nowSec) {
   const nightBars = after.filter((b) => b.s === '夜盤');
   const night = nightBars.length ? nightBars[nightBars.length - 1] : null;
   return {
-    regClose: dtRound(regClose), regDate: dtEtParts(lastReg.t).date,
+    regClose: dtRound(regClose), regDate: dtEtParts(lastReg.t).date, regSec: lastReg.t, lastSec: last ? last.t : null,
     last: last ? dtRound(last.c) : null, lastSession: last ? last.s : null, lastAt: last ? dtTaipeiMdHm(last.t) : null, lastAge: last ? Math.round((nowSec - last.t) / 60) : null,
     chgPct: last && regClose ? dtRound((last.c / regClose - 1) * 100) : null,
     night: night ? { last: dtRound(night.c), chgPct: regClose ? dtRound((night.c / regClose - 1) * 100) : null, at: dtTaipeiMdHm(night.t), bars: nightBars.length } : null,
   };
+}
+// 【2026-12-07-A】Yahoo 不提供美股夜盤(美東 20:00~04:00)成交;Nasdaq 官網 api.nasdaq.com 的 chart(免金鑰、1 分線)有 Global Trading Session 夜盤。
+//   注意:Nasdaq 的 x 是「美東牆上時間當成 UTC」的毫秒數,要換回真正的 UTC
+const DT_US_ETF = new Set(['QQQ', 'SOXX', 'SPY']);
+function dtEtWallToSec(ms) {
+  const w = new Date(ms); const wallMin = w.getUTCHours() * 60 + w.getUTCMinutes();
+  for (const off of [5, 4]) { const s = Math.round(ms / 1000) + off * 3600; if (dtEtParts(s).m === wallMin) return s; }
+  return Math.round(ms / 1000) + 5 * 3600;
+}
+async function dtNasdaqNight(sym, afterSec) {
+  const ac = DT_US_ETF.has(sym) ? 'etf' : 'stocks';
+  const r = await fetch(`https://api.nasdaq.com/api/quote/${sym}/chart?assetclass=${ac}`, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36', Accept: 'application/json, text/plain, */*', Origin: 'https://www.nasdaq.com', Referer: 'https://www.nasdaq.com/' }, signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const j = await r.json();
+  const pts = ((j && j.data && j.data.chart) || []).filter((p) => p && p.x && p.y != null).map((p) => ({ t: dtEtWallToSec(p.x), c: +p.y }));
+  return pts.filter((p) => p.t > afterSec && dtUsSession(p.t) === '夜盤');
 }
 let dtUsCache = null;
 async function dtUsQuotes() {
@@ -2095,14 +2112,27 @@ async function dtUsQuotes() {
       const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=5d&interval=5m&includePrePost=true&_=${Math.floor(nowSec)}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12000) });
       if (!r.ok) return { sym, name, error: `HTTP ${r.status}` };
       const d = dtUsParse(await r.json(), nowSec);
-      return d ? { sym, name, ...d } : { sym, name, error: '沒有資料' };
+      if (!d) return { sym, name, error: '沒有資料' };
+      if (!d.night && d.regSec) {
+        try {
+          const np = await dtNasdaqNight(sym, d.regSec);
+          if (np.length) {
+            const n = np[np.length - 1];
+            d.night = { last: dtRound(n.c), chgPct: d.regClose ? dtRound((n.c / d.regClose - 1) * 100) : null, at: dtTaipeiMdHm(n.t), bars: np.length, src: 'Nasdaq' };
+            if (!d.lastSec || n.t > d.lastSec) { d.last = dtRound(n.c); d.lastSession = '夜盤'; d.lastAt = dtTaipeiMdHm(n.t); d.lastAge = Math.round((nowSec - n.t) / 60); d.chgPct = d.night.chgPct; d.lastSec = n.t; }
+          }
+          d.nasdaq = 'ok';
+        } catch (e) { d.nasdaq = 'fail'; }
+      }
+      return { sym, name, ...d };
     } catch (e) { return { sym, name, error: '抓取失敗' }; }
   }));
   const nowSess = dtUsSession(nowSec);
   const withNight = items.filter((x) => x.night);
   const data = {
     nowSession: nowSess, items, fetchedAt: new Date().toISOString(),
-    note: nowSess === '夜盤' && !withNight.length ? '現在是美股夜盤時間,但 Yahoo 沒有回傳夜盤成交(可能還沒有成交,或 Yahoo 不提供夜盤報價)' : '',
+    note: withNight.some((x) => x.night.src === 'Nasdaq') ? '夜盤報價來自 Nasdaq 官網(Yahoo 沒有夜盤成交);夜盤成交量小,只當參考'
+      : nowSess === '夜盤' && !withNight.length ? (items.some((x) => x.nasdaq === 'fail') ? '現在是美股夜盤時間,但 Yahoo 沒有夜盤成交,Nasdaq 官網也抓不到(可能擋雲端主機)' : '現在是美股夜盤時間,但 Yahoo 和 Nasdaq 都還沒有夜盤成交') : '',
     summary: withNight.length ? `美股夜盤:${withNight.map((x) => `${x.name} ${x.night.chgPct > 0 ? '+' : ''}${x.night.chgPct}%`).join('、')}` : '',
   };
   dtUsCache = { at: Date.now(), data };
