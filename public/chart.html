@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🤖 AI 看圖</title>
+<!-- 版本:2026-12-08-A(使用者 12/08 08:16「依照 ChartPilot 做類似的讓我專用」:AI 看圖問答、自動畫支撐壓力、截圖/語音輸入;Gemini 免費金鑰;台股任一檔)
+     同一份網頁有兩個版本:Render 網頁個股版(要登入,用當沖分析同一組帳密)、電腦本機版(台股工具箱\AI看圖,不用登入)
+     支撐壓力、斐波那契、風險報酬框都是程式依 K 線算的,不是 AI 算的;AI 只負責回答問題和另外建議畫線。不是投資建議 -->
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b0d10;color:#e4e6eb;font-family:'Microsoft JhengHei','PingFang TC',sans-serif;font-size:14px}
+  .wrap{max-width:1400px;margin:0 auto;padding:10px}
+  h1{font-size:18px;margin:4px 0 8px;color:#7cc4ff}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+  input,select,button,textarea{font:inherit;color:inherit}
+  input[type=text],input[type=password],textarea,select{background:#151922;border:1px solid #2a3140;border-radius:8px;padding:8px 10px}
+  button{background:#1e2735;border:1px solid #2f3b50;border-radius:8px;padding:8px 12px;cursor:pointer}
+  button:hover{background:#26324a}
+  button.pri{background:#2f7de1;border-color:#2f7de1;color:#fff;font-weight:700}
+  button.sm{padding:5px 9px;font-size:12.5px}
+  .main{display:grid;grid-template-columns:1fr 380px;gap:10px}
+  @media(max-width:900px){.main{grid-template-columns:1fr}}
+  .panel{background:#11151c;border:1px solid #1f2632;border-radius:12px;padding:10px}
+  #chartBox{position:relative;height:520px}
+  @media(max-width:900px){#chartBox{height:400px}}
+  #chart{position:absolute;inset:0}
+  #overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:3}
+  .legend{font-size:12px;color:#9aa4b2;margin-top:6px;line-height:1.7}
+  .legend b{color:#e4e6eb}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+  .chip{font-size:12px;border-radius:12px;padding:3px 9px;background:#1a2130;border:1px solid #2a3344;cursor:pointer;user-select:none}
+  .chip.off{opacity:.45}
+  #levels{font-size:12.5px;line-height:1.75}
+  .res{color:#ff7a7a}.sup{color:#5ee08a}.fib{color:#d6b4ff}.ai{color:#ffcf5c}
+  #chat{display:flex;flex-direction:column;height:520px}
+  @media(max-width:900px){#chat{height:auto;min-height:420px}}
+  #msgs{flex:1;overflow-y:auto;padding-right:4px;min-height:200px}
+  .msg{margin:6px 0;padding:8px 10px;border-radius:10px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+  .msg.u{background:#1c2a40;margin-left:30px}
+  .msg.a{background:#171c25;border:1px solid #232b38;margin-right:10px}
+  .msg.s{color:#9aa4b2;font-size:12.5px;background:none;padding:2px 4px}
+  .msg img{max-width:100%;border-radius:6px;margin-top:6px}
+  .inrow{display:flex;gap:6px;margin-top:8px}
+  #q{flex:1;resize:none;height:60px}
+  .tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  #attach{font-size:12px;color:#ffcf5c;margin-top:4px}
+  .disc{font-size:11.5px;color:#7d8797;margin-top:8px;line-height:1.6}
+  .hide{display:none!important}
+  #login{max-width:360px;margin:60px auto}
+  #login input{width:100%;margin:6px 0}
+  .err{color:#ff7a7a}
+  .rec{background:#c0392b!important;border-color:#c0392b!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="login" class="panel hide">
+    <h1>🤖 AI 看圖 登入</h1>
+    <div style="font-size:13px;color:#9aa4b2">跟「當沖分析」同一組帳號密碼;登入一次 12 小時內有效</div>
+    <input id="lu" type="text" placeholder="帳號" autocomplete="username">
+    <input id="lp" type="password" placeholder="密碼" autocomplete="current-password">
+    <button class="pri" id="lbtn" style="width:100%">登入</button>
+    <div id="lmsg" class="err" style="margin-top:6px"></div>
+  </div>
+
+  <div id="app" class="hide">
+    <h1>🤖 AI 看圖 <span id="ver" style="font-size:11px;color:#6b7686;font-weight:400">2026-12-08-A</span></h1>
+    <div class="bar">
+      <input id="code" type="text" placeholder="股票代號,例如 2330" style="width:150px" inputmode="numeric">
+      <select id="range"><option value="6mo">6 個月</option><option value="1y" selected>1 年</option><option value="2y">2 年</option></select>
+      <select id="period"><option value="d">日 K</option><option value="w">週 K</option></select>
+      <button class="pri" id="loadBtn">查詢</button>
+      <span id="title" style="font-weight:700;font-size:15px"></span>
+      <span id="status" style="color:#9aa4b2;font-size:12.5px"></span>
+      <button class="sm hide" id="quitBtn" style="margin-left:auto">關閉本機伺服器</button>
+    </div>
+    <div class="main">
+      <div class="panel">
+        <div id="chartBox"><div id="chart"></div><canvas id="overlay"></canvas></div>
+        <div class="chips" id="chips">
+          <span class="chip" data-k="ma">均線 MA5/20/60</span>
+          <span class="chip" data-k="sr">支撐壓力</span>
+          <span class="chip off" data-k="fib">斐波那契</span>
+          <span class="chip" data-k="rr">風險報酬框</span>
+          <span class="chip" data-k="ai">AI 畫線</span>
+          <button class="sm" id="clearAi">清除 AI 畫線</button>
+        </div>
+        <div id="levels"></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="panel" id="chat">
+        <div style="font-weight:700;margin-bottom:4px">💬 問 AI(Gemini 免費金鑰)</div>
+        <div id="msgs"><div class="msg s">先輸入代號按「查詢」,再問問題。例:「現在適合進場嗎?」「最近的支撐在哪?」「幫我畫出這段的整理區間」。可以按 📸 把目前圖表給 AI 看、按 🎤 用講的。</div></div>
+        <div id="attach"></div>
+        <div class="tools">
+          <button class="sm" id="shotBtn">📸 目前圖表給 AI 看</button>
+          <button class="sm" id="fileBtn">🖼️ 上傳截圖</button>
+          <button class="sm" id="micBtn">🎤 語音</button>
+          <button class="sm" id="clearChat">清空對話</button>
+          <input id="file" type="file" accept="image/*" class="hide">
+        </div>
+        <div class="inrow">
+          <textarea id="q" placeholder="輸入問題(Enter 送出,Shift+Enter 換行;可直接貼上圖片)"></textarea>
+          <button class="pri" id="askBtn">送出</button>
+        </div>
+        <div class="disc">⚠️ 不是投資建議。支撐壓力、斐波那契、風險報酬框是程式依 K 線自動算的;AI 回答與 AI 畫線是模型推估,可能出錯。資料來源:Yahoo Finance 日 K(非官方),中文名稱來自證交所/櫃買中心。</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+let token = null;
+try { token = sessionStorage.getItem('dtToken'); } catch (e) { }
+let chart, candleSeries, volSeries, maSeries = {}, priceLines = [], data = [], rawDaily = [], info = { code: '', name: '' };
+let calc = null, aiDrawings = [], chatHistory = [], pendingImage = null;
+const show = { ma: true, sr: true, fib: false, rr: true, ai: true };
+
+// ---------- 共用:呼叫 API(Render 版帶登入碼;本機版不用) ----------
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  if (!IS_LOCAL && token) headers['x-dt-token'] = token;
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (r.status === 401 && !IS_LOCAL) { logout('登入已過期(主機休眠或重啟後要重新登入)'); throw new Error('請重新登入'); }
+  let j = null; try { j = await r.json(); } catch (e) { }
+  if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+  return j;
+}
+function logout(msg) { token = null; try { sessionStorage.removeItem('dtToken'); } catch (e) { } $('app').classList.add('hide'); $('login').classList.remove('hide'); $('lmsg').textContent = msg || ''; }
+async function doLogin() {
+  $('lmsg').textContent = '登入中...';
+  try {
+    const r = await fetch('/api/dt/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: $('lu').value.trim(), pass: $('lp').value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || '登入失敗');
+    token = j.token; try { sessionStorage.setItem('dtToken', token); } catch (e) { }
+    startApp();
+  } catch (e) { $('lmsg').textContent = e.message; }
+}
+
+// ---------- 指標計算 ----------
+function sma(arr, n) { const out = []; let s = 0; for (let i = 0; i < arr.length; i++) { s += arr[i]; if (i >= n) s -= arr[i - n]; out.push(i >= n - 1 ? s / n : null); } return out; }
+function rsi(closes, n = 14) {
+  if (closes.length <= n) return null;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const d = closes[i] - closes[i - 1]; if (d >= 0) g += d; else l -= d; }
+  g /= n; l /= n;
+  for (let i = n + 1; i < closes.length; i++) { const d = closes[i] - closes[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n; }
+  return l === 0 ? 100 : 100 - 100 / (1 + g / l);
+}
+function kd(bars, n = 9) {
+  let k = 50, d = 50;
+  for (let i = 0; i < bars.length; i++) {
+    const from = Math.max(0, i - n + 1); let hh = -Infinity, ll = Infinity;
+    for (let j = from; j <= i; j++) { hh = Math.max(hh, bars[j].h); ll = Math.min(ll, bars[j].l); }
+    const rsv = hh === ll ? 50 : (bars[i].c - ll) / (hh - ll) * 100;
+    k = k * 2 / 3 + rsv / 3; d = d * 2 / 3 + k / 3;
+  }
+  return { k, d };
+}
+function tick(p) { return p < 10 ? 0.01 : p < 50 ? 0.05 : p < 100 ? 0.1 : p < 500 ? 0.5 : p < 1000 ? 1 : 5; }
+function rp(p) { if (p == null || !isFinite(p)) return null; const t = tick(p); return Math.round(Math.round(p / t) * t * 100) / 100; }
+function fmt(p) { return p == null ? '—' : (+p).toLocaleString('zh-TW', { maximumFractionDigits: 2 }); }
+
+// 支撐壓力:找轉折高低點(左右各 k 根),相近價位(1.5% 內)合併,碰到越多次越強
+function findLevels(bars) {
+  const n = bars.length, k = bars.length > 60 ? 5 : 3, from = Math.max(0, n - 160);
+  const pts = [];
+  for (let i = from + k; i < n - k; i++) {
+    let isH = true, isL = true;
+    for (let j = i - k; j <= i + k; j++) { if (bars[j].h > bars[i].h) isH = false; if (bars[j].l < bars[i].l) isL = false; }
+    if (isH) pts.push({ p: bars[i].h, t: bars[i].t, kind: 'H' });
+    if (isL) pts.push({ p: bars[i].l, t: bars[i].t, kind: 'L' });
+  }
+  pts.sort((a, b) => a.p - b.p);
+  const cl = [];
+  for (const p of pts) {
+    const last = cl[cl.length - 1];
+    if (last && Math.abs(p.p - last.avg) / last.avg <= 0.015) { last.items.push(p); last.avg = last.items.reduce((s, x) => s + x.p, 0) / last.items.length; }
+    else cl.push({ avg: p.p, items: [p] });
+  }
+  const last = bars[n - 1].c;
+  const lv = cl.map((c) => ({ price: rp(c.avg), touches: c.items.length, lastT: c.items.map((x) => x.t).sort().pop() }));
+  let res = lv.filter((x) => x.price > last * 1.003).sort((a, b) => a.price - b.price).slice(0, 3);
+  let sup = lv.filter((x) => x.price < last * 0.997).sort((a, b) => b.price - a.price).slice(0, 3);
+  const win = bars.slice(from);
+  const hi = Math.max(...win.map((b) => b.h)), lo = Math.min(...win.map((b) => b.l));
+  if (!res.length && hi > last) res = [{ price: rp(hi), touches: 1, note: '區間最高' }];
+  if (!sup.length && lo < last) sup = [{ price: rp(lo), touches: 1, note: '區間最低' }];
+  return { res, sup, hi, lo };
+}
+function fibLevels(bars) {
+  const win = bars.slice(Math.max(0, bars.length - 120));
+  let hiI = 0, loI = 0;
+  win.forEach((b, i) => { if (b.h > win[hiI].h) hiI = i; if (b.l < win[loI].l) loI = i; });
+  const hi = win[hiI].h, lo = win[loI].l, up = loI < hiI;
+  const r = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  return { up, hi, lo, levels: r.map((x) => ({ r: x, price: rp(up ? hi - (hi - lo) * x : lo + (hi - lo) * x) })) };
+}
+function riskReward(bars, lv) {
+  const last = bars[bars.length - 1].c;
+  const sup = lv.sup[0], res = lv.res[0];
+  if (!sup || !res) return null;
+  const entry = rp(last), stop = rp(sup.price - tick(sup.price) * 2), target = res.price;
+  const risk = entry - stop, reward = target - entry;
+  if (!(risk > 0) || !(reward > 0)) return null;
+  return { entry, stop, target, ratio: reward / risk, riskPct: risk / entry * 100, rewardPct: reward / entry * 100 };
+}
+function toWeekly(d) {
+  const out = [];
+  for (const b of d) {
+    const dt = new Date(b.t + 'T00:00:00Z'); const dow = (dt.getUTCDay() + 6) % 7; const mon = new Date(dt.getTime() - dow * 86400000).toISOString().slice(0, 10);
+    const w = out[out.length - 1];
+    if (w && w.key === mon) { w.h = Math.max(w.h, b.h); w.l = Math.min(w.l, b.l); w.c = b.c; w.v += b.v; w.t = b.t; }
+    else out.push({ key: mon, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v });
+  }
+  return out.map(({ key, ...x }) => x);
+}
+
+// ---------- 圖表 ----------
+function initChart() {
+  const el = $('chart');
+  chart = LightweightCharts.createChart(el, {
+    layout: { background: { color: '#11151c' }, textColor: '#c9d1dc', fontFamily: 'Microsoft JhengHei, sans-serif' },
+    grid: { vertLines: { color: '#1a202a' }, horzLines: { color: '#1a202a' } },
+    rightPriceScale: { borderColor: '#2a3140' }, timeScale: { borderColor: '#2a3140', rightOffset: 14 },
+    crosshair: { mode: 0 }, localization: { locale: 'zh-TW', dateFormat: 'yyyy/MM/dd' },
+    autoSize: true,
+  });
+  // 台股習慣:紅漲綠跌
+  candleSeries = chart.addCandlestickSeries({ upColor: '#ef5350', downColor: '#26a69a', borderUpColor: '#ef5350', borderDownColor: '#26a69a', wickUpColor: '#ef5350', wickDownColor: '#26a69a', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } });
+  volSeries = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false });
+  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  candleSeries.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.22 } });
+  for (const [k, c] of [['ma5', '#f5c542'], ['ma20', '#4fc3f7'], ['ma60', '#c792ea']]) maSeries[k] = chart.addLineSeries({ color: c, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawOverlay));
+  chart.subscribeCrosshairMove(onCross);
+  new ResizeObserver(() => requestAnimationFrame(drawOverlay)).observe($('chartBox'));
+}
+function onCross(p) {
+  if (!p || !p.time || !data.length) { renderLegend(); return; }
+  const b = data.find((x) => x.t === p.time) || data[data.length - 1];
+  renderLegend(b);
+}
+function renderLegend(b) {
+  b = b || data[data.length - 1]; if (!b) return;
+  const i = data.indexOf(b), prev = i > 0 ? data[i - 1].c : null;
+  const chg = prev ? ((b.c / prev - 1) * 100) : null;
+  $('legend').innerHTML = `<b>${b.t}</b> 開 ${fmt(b.o)} 高 ${fmt(b.h)} 低 ${fmt(b.l)} 收 <b>${fmt(b.c)}</b> ${chg == null ? '' : `<span style="color:${chg >= 0 ? '#ef5350' : '#26a69a'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`} 量 ${Math.round(b.v).toLocaleString()} 張`;
+}
+function clearPriceLines() { for (const pl of priceLines) { try { candleSeries.removePriceLine(pl); } catch (e) { } } priceLines = []; }
+function addLine(price, color, title, style = 2) { if (!(price > 0)) return; priceLines.push(candleSeries.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })); }
+function render() {
+  if (!data.length) return;
+  candleSeries.setData(data.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c })));
+  volSeries.setData(data.map((b) => ({ time: b.t, value: b.v, color: b.c >= b.o ? 'rgba(239,83,80,.45)' : 'rgba(38,166,154,.45)' })));
+  const closes = data.map((b) => b.c);
+  for (const [k, n] of [['ma5', 5], ['ma20', 20], ['ma60', 60]]) {
+    const m = sma(closes, n);
+    maSeries[k].setData(show.ma ? data.map((b, i) => (m[i] == null ? { time: b.t } : { time: b.t, value: m[i] })) : []);
+  }
+  clearPriceLines();
+  if (show.sr) {
+    calc.lv.res.forEach((x, i) => addLine(x.price, '#ff7a7a', `壓力${i + 1}`));
+    calc.lv.sup.forEach((x, i) => addLine(x.price, '#5ee08a', `支撐${i + 1}`));
+  }
+  if (show.fib) calc.fib.levels.forEach((x) => addLine(x.price, '#b98cff', `Fib ${(x.r * 100).toFixed(1)}%`, 1));
+  if (show.ai) aiDrawings.filter((d) => d.kind === 'line').forEach((d) => addLine(d.price, '#ffcf5c', 'AI:' + (d.label || ''), 0));
+  renderLevels(); renderLegend(); requestAnimationFrame(drawOverlay);
+}
+function drawOverlay() {
+  const cv = $('overlay'), box = $('chartBox');
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = box.clientWidth * dpr; cv.height = box.clientHeight * dpr;
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, box.clientWidth, box.clientHeight);
+  if (!data.length || !calc) return;
+  const W = box.clientWidth - (chart.priceScale('right').width() || 60);
+  const y = (p) => candleSeries.priceToCoordinate(p);
+  const band = (p1, p2, x1, x2, fill, label, lc, atBottom) => {
+    const a = y(p1), b = y(p2); if (a == null || b == null) return;
+    const top = Math.min(a, b), h = Math.abs(a - b);
+    ctx.fillStyle = fill; ctx.fillRect(x1, top, Math.max(0, x2 - x1), h);
+    if (label) {
+      ctx.font = '11px Microsoft JhengHei, sans-serif';
+      const ty = atBottom ? top + h + 12 : top - 4;   // 標籤放在色塊外面(目標在上方、停損在下方),不會跟 K 棒疊在一起
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(11,13,16,.75)'; ctx.fillRect(x1 + 2, ty - 11, tw + 6, 14);
+      ctx.fillStyle = lc || '#fff'; ctx.fillText(label, x1 + 5, ty);
+    }
+  };
+  if (show.rr && calc.rr) {
+    const lx = chart.timeScale().timeToCoordinate(data[data.length - 1].t);
+    const x1 = lx == null ? Math.max(0, W - 260) : Math.max(0, Math.min(lx - 40, W - 260)), x2 = W;
+    band(calc.rr.entry, calc.rr.target, x1, x2, 'rgba(239,83,80,.16)', `目標 ${fmt(calc.rr.target)} (+${calc.rr.rewardPct.toFixed(1)}%)`, '#ff9a9a');
+    band(calc.rr.stop, calc.rr.entry, x1, x2, 'rgba(38,166,154,.18)', `停損 ${fmt(calc.rr.stop)} (-${calc.rr.riskPct.toFixed(1)}%)・報酬/風險 ${calc.rr.ratio.toFixed(2)}`, '#8fe8d8', true);
+  }
+  if (show.ai) aiDrawings.filter((d) => d.kind === 'zone').forEach((d) => band(d.from, d.to, 0, W, 'rgba(255,207,92,.13)', 'AI:' + (d.label || ''), '#ffcf5c', true));
+}
+function renderLevels() {
+  const L = calc.lv, h = [];
+  h.push('<span class="res">▲ 壓力:</span>' + (L.res.length ? L.res.map((x) => `${fmt(x.price)}${x.touches > 1 ? `(碰 ${x.touches} 次)` : (x.note ? `(${x.note})` : '')}`).join('、') : '上方沒有明顯壓力(在區間高點附近)'));
+  h.push('<span class="sup">▼ 支撐:</span>' + (L.sup.length ? L.sup.map((x) => `${fmt(x.price)}${x.touches > 1 ? `(碰 ${x.touches} 次)` : (x.note ? `(${x.note})` : '')}`).join('、') : '下方沒有明顯支撐(在區間低點附近)'));
+  h.push(`<span class="fib">斐波那契</span>(近 120 根 ${calc.fib.up ? '上漲段回檔' : '下跌段反彈'}:${fmt(calc.fib.lo)}→${fmt(calc.fib.hi)}):` + calc.fib.levels.filter((x) => x.r > 0 && x.r < 1).map((x) => `${(x.r * 100).toFixed(1)}% ${fmt(x.price)}`).join('、'));
+  h.push(calc.rr ? `📦 風險報酬框(以收盤價 ${fmt(calc.rr.entry)} 當進場、最近支撐下方當停損、最近壓力當目標):停損 ${fmt(calc.rr.stop)}(-${calc.rr.riskPct.toFixed(1)}%)、目標 ${fmt(calc.rr.target)}(+${calc.rr.rewardPct.toFixed(1)}%)、報酬/風險 <b>${calc.rr.ratio.toFixed(2)}</b>` : '📦 風險報酬框:上方或下方沒有明顯的壓力/支撐,不畫');
+  const ind = calc.ind;
+  h.push(`📊 RSI(14) ${ind.rsi == null ? '—' : ind.rsi.toFixed(1)}、KD(9) K ${ind.k.toFixed(1)} / D ${ind.d.toFixed(1)}、量比(今日/5日均量) ${ind.volRatio == null ? '—' : ind.volRatio.toFixed(2)}`);
+  if (aiDrawings.length) h.push('<span class="ai">🤖 AI 畫線:</span>' + aiDrawings.map((d) => d.kind === 'line' ? `${d.label || '線'} ${fmt(d.price)}` : `${d.label || '區間'} ${fmt(d.from)}~${fmt(d.to)}`).join('、'));
+  $('levels').innerHTML = h.join('<br>');
+}
+
+// ---------- 查詢 ----------
+async function load() {
+  const code = $('code').value.trim().toUpperCase();
+  if (!/^[0-9]{4,6}[A-Z]?$/.test(code)) { $('status').textContent = '請輸入台股代號,例如 2330 或 00878'; return; }
+  $('status').textContent = '查詢中...';
+  try {
+    const j = await api(`/api/chart/candles/${code}?range=${$('range').value}`);
+    if (!j.candles || j.candles.length < 20) throw new Error('資料太少,無法畫圖');
+    rawDaily = j.candles; info = { code: j.code, name: j.name || '', market: j.market || '', source: j.source || '' };
+    if (info.code !== window.__lastCode) { aiDrawings = []; chatHistory = []; window.__lastCode = info.code; addMsg('s', `已切換到 ${info.code} ${info.name},AI 對話重新開始`); }
+    applyPeriod();
+    $('title').textContent = `${info.code} ${info.name}${info.market ? '(' + info.market + ')' : ''}`;
+    $('status').textContent = `資料到 ${rawDaily[rawDaily.length - 1].t}・${info.source}`;
+    try { localStorage.setItem('chartLastCode', code); } catch (e) { }
+    chart.timeScale().fitContent();
+  } catch (e) { $('status').innerHTML = `<span class="err">${e.message}</span>`; }
+}
+function applyPeriod() {
+  data = $('period').value === 'w' ? toWeekly(rawDaily) : rawDaily.slice();
+  const closes = data.map((b) => b.c);
+  const lv = findLevels(data), fib = fibLevels(data), rr = riskReward(data, lv);
+  const v5 = data.slice(-6, -1).reduce((s, b) => s + b.v, 0) / Math.max(1, Math.min(5, data.length - 1));
+  const kdv = kd(data);
+  calc = { lv, fib, rr, ind: { rsi: rsi(closes), k: kdv.k, d: kdv.d, volRatio: v5 > 0 ? data[data.length - 1].v / v5 : null, ma: { ma5: sma(closes, 5).pop(), ma20: sma(closes, 20).pop(), ma60: sma(closes, 60).pop() } } };
+  render();
+}
+
+// ---------- AI ----------
+function buildContext() {
+  const last = data.slice(-60);
+  const rows = last.map((b) => `${b.t},${b.o},${b.h},${b.l},${b.c},${Math.round(b.v)}`).join('\n');
+  const c = calc, L = c.lv, ma = c.ind.ma;
+  return [
+    `股票:${info.code} ${info.name}(${$('period').value === 'w' ? '週K' : '日K'},資料到 ${data[data.length - 1].t},最新收盤 ${data[data.length - 1].c})`,
+    `均線:MA5 ${ma.ma5 == null ? '—' : ma.ma5.toFixed(2)}、MA20 ${ma.ma20 == null ? '—' : ma.ma20.toFixed(2)}、MA60 ${ma.ma60 == null ? '—' : ma.ma60.toFixed(2)}`,
+    `RSI14 ${c.ind.rsi == null ? '—' : c.ind.rsi.toFixed(1)}、K ${c.ind.k.toFixed(1)}、D ${c.ind.d.toFixed(1)}、量比 ${c.ind.volRatio == null ? '—' : c.ind.volRatio.toFixed(2)}`,
+    `程式算的壓力:${L.res.map((x) => x.price + '(碰' + x.touches + '次)').join('、') || '無'};支撐:${L.sup.map((x) => x.price + '(碰' + x.touches + '次)').join('、') || '無'}`,
+    `近120根高 ${c.fib.hi}、低 ${c.fib.lo};斐波那契:${c.fib.levels.map((x) => (x.r * 100).toFixed(1) + '%=' + x.price).join('、')}`,
+    c.rr ? `風險報酬框:進場 ${c.rr.entry}、停損 ${c.rr.stop}、目標 ${c.rr.target}、報酬/風險 ${c.rr.ratio.toFixed(2)}` : '風險報酬框:無',
+    aiDrawings.length ? `你之前畫過:${aiDrawings.map((d) => d.kind === 'line' ? d.label + ' ' + d.price : d.label + ' ' + d.from + '~' + d.to).join('、')}` : '',
+    `最近 ${last.length} 根K棒(日期,開,高,低,收,量張):\n${rows}`,
+  ].filter(Boolean).join('\n');
+}
+function addMsg(kind, text, img) {
+  const d = document.createElement('div'); d.className = 'msg ' + kind; d.textContent = text;
+  if (img) { const im = document.createElement('img'); im.src = img; d.appendChild(im); }
+  $('msgs').appendChild(d); $('msgs').scrollTop = $('msgs').scrollHeight; return d;
+}
+function validDrawing(d) {
+  if (!d || typeof d !== 'object') return null;
+  const lo = calc.lv.lo * 0.6, hi = calc.lv.hi * 1.6, ok = (p) => typeof p === 'number' && isFinite(p) && p > lo && p < hi;
+  const label = String(d.label || '').slice(0, 16);
+  if (d.kind === 'line' && ok(+d.price)) return { kind: 'line', price: rp(+d.price), label };
+  if (d.kind === 'zone' && ok(+d.from) && ok(+d.to) && +d.from !== +d.to) return { kind: 'zone', from: rp(Math.min(+d.from, +d.to)), to: rp(Math.max(+d.from, +d.to)), label };
+  return null;
+}
+async function ask() {
+  const q = $('q').value.trim();
+  if (!data.length) { addMsg('s', '請先查詢一檔股票'); return; }
+  if (!q && !pendingImage) return;
+  const question = q || '請看這張圖,說明目前的走勢、支撐壓力和需要注意的地方';
+  addMsg('u', question, pendingImage);
+  $('q').value = ''; const img = pendingImage; pendingImage = null; $('attach').textContent = '';
+  const wait = addMsg('a', '🤖 思考中(Gemini 免費金鑰比較慢,通常 30 秒~2 分鐘,請稍候)...');
+  $('askBtn').disabled = true;
+  try {
+    const j = await api('/api/chart/ai', { method: 'POST', body: JSON.stringify({ code: info.code, name: info.name, context: buildContext(), question, history: chatHistory.slice(-6), image: img || null }) });
+    wait.textContent = (j.answer || '(沒有回答)') + (j.model ? `\n— ${j.model}` : '');
+    chatHistory.push({ role: 'user', text: question }, { role: 'model', text: j.answer || '' });
+    const add = (j.drawings || []).map(validDrawing).filter(Boolean).slice(0, 8);
+    if (add.length) { aiDrawings = aiDrawings.concat(add).slice(-12); show.ai = true; syncChips(); render(); addMsg('s', `AI 畫了 ${add.length} 條線/區間(黃色),可按「清除 AI 畫線」`); }
+    if ((j.drawings || []).length > add.length) addMsg('s', `有 ${(j.drawings || []).length - add.length} 個 AI 畫線價位不合理,沒有畫`);
+  } catch (e) { wait.textContent = '⚠️ ' + e.message; }
+  $('askBtn').disabled = false;
+}
+// 圖片縮到最長邊 1280、JPEG,避免太大
+function shrinkImage(src) {
+  return new Promise((ok, bad) => {
+    const im = new Image(); im.onload = () => {
+      const s = Math.min(1, 1280 / Math.max(im.width, im.height)); const c = document.createElement('canvas');
+      c.width = Math.round(im.width * s); c.height = Math.round(im.height * s); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      ok(c.toDataURL('image/jpeg', 0.85));
+    }; im.onerror = () => bad(new Error('圖片讀取失敗')); im.src = src;
+  });
+}
+async function setImageFromBlob(blob) {
+  const url = URL.createObjectURL(blob);
+  try { pendingImage = await shrinkImage(url); $('attach').textContent = '📎 已附上圖片,送出問題時會一起給 AI 看(再按一次 📸/🖼️ 可換圖)'; } catch (e) { $('attach').textContent = e.message; }
+  URL.revokeObjectURL(url);
+}
+async function snapshot() {
+  if (!data.length) { addMsg('s', '請先查詢一檔股票'); return; }
+  const base = chart.takeScreenshot(); const ov = $('overlay');
+  const c = document.createElement('canvas'); c.width = base.width; c.height = base.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(base, 0, 0); ctx.drawImage(ov, 0, 0, c.width, c.height);
+  ctx.fillStyle = '#fff'; ctx.font = `${Math.round(c.width / 60)}px sans-serif`; ctx.fillText(`${info.code} ${info.name} ${$('period').value === 'w' ? '週K' : '日K'}`, 10, Math.round(c.width / 45));
+  pendingImage = await shrinkImage(c.toDataURL('image/png'));
+  $('attach').textContent = '📎 已附上目前圖表,輸入問題後送出(不輸入直接送出也可以)';
+}
+// 語音輸入(Chrome 電腦版、Android Chrome 可用;iPhone Safari 不一定支援)
+let rec = null;
+function setupMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('micBtn').title = '這個瀏覽器不支援語音輸入'; $('micBtn').disabled = true; $('micBtn').textContent = '🎤 不支援'; return; }
+  $('micBtn').onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SR(); rec.lang = 'zh-TW'; rec.interimResults = true; rec.continuous = false;
+    const base = $('q').value;
+    rec.onresult = (e) => { let t = ''; for (const r of e.results) t += r[0].transcript; $('q').value = (base ? base + ' ' : '') + t; };
+    rec.onerror = (e) => addMsg('s', '語音輸入失敗:' + (e.error === 'not-allowed' ? '請允許瀏覽器使用麥克風' : e.error));
+    rec.onend = () => { rec = null; $('micBtn').classList.remove('rec'); $('micBtn').textContent = '🎤 語音'; };
+    rec.start(); $('micBtn').classList.add('rec'); $('micBtn').textContent = '⏹ 停止';
+  };
+}
+function syncChips() { document.querySelectorAll('#chips .chip').forEach((c) => c.classList.toggle('off', !show[c.dataset.k])); }
+
+function startApp() {
+  $('login').classList.add('hide'); $('app').classList.remove('hide');
+  if (!chart) initChart();
+  const qs = new URLSearchParams(location.search).get('code');
+  let last = null; try { last = localStorage.getItem('chartLastCode'); } catch (e) { }
+  const c = qs || last;
+  if (c) { $('code').value = c; load(); }
+}
+$('lbtn').onclick = doLogin; $('lp').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+$('loadBtn').onclick = load; $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+$('range').onchange = load; $('period').onchange = () => { if (rawDaily.length) { applyPeriod(); chart.timeScale().fitContent(); } };
+$('askBtn').onclick = ask;
+$('q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(); } });
+$('q').addEventListener('paste', (e) => { for (const it of (e.clipboardData || {}).items || []) { if (it.type && it.type.startsWith('image/')) { e.preventDefault(); setImageFromBlob(it.getAsFile()); return; } } });
+$('shotBtn').onclick = snapshot;
+$('fileBtn').onclick = () => $('file').click();
+$('file').onchange = (e) => { const f = e.target.files[0]; if (f) setImageFromBlob(f); e.target.value = ''; };
+$('clearAi').onclick = () => { aiDrawings = []; if (calc) render(); };
+$('clearChat').onclick = () => { chatHistory = []; $('msgs').innerHTML = ''; addMsg('s', '對話已清空'); };
+document.querySelectorAll('#chips .chip').forEach((c) => c.onclick = () => { show[c.dataset.k] = !show[c.dataset.k]; syncChips(); if (calc) render(); });
+setupMic(); syncChips();
+if (IS_LOCAL) { $('quitBtn').classList.remove('hide'); $('quitBtn').onclick = async () => { try { await fetch('/api/local/quit'); } catch (e) { } document.body.innerHTML = '<div class="wrap">本機伺服器已關閉,可以關掉這個分頁了。要再用請從台股工具箱開「AI看圖」。</div>'; }; }
+if (typeof LightweightCharts === 'undefined') { document.body.innerHTML = '<div class="wrap err">圖表元件載入失敗(需要連網到 cdn.jsdelivr.net),請重新整理</div>'; }
+else if (IS_LOCAL || token) startApp(); else { $('login').classList.remove('hide'); }
+</script>
+</body>
+</html>

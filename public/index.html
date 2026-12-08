@@ -19,7 +19,8 @@
 <div id="root"></div>
 
 <script type="text/babel">
-// 網頁版版本:2026-11-28-E(🚦的上市跌停家數改用證交所每日收盤行情,修正 11/28 跟每日報表判斷不同:報表⛔、網頁🟡)
+// 網頁版版本:2026-12-08-A(每檔股票加「🤖 AI 看圖」按鈕,開 /chart.html 看K線、支撐壓力、問 AI;使用者 12/08 08:16)
+// 前一版:2026-11-28-E(🚦的上市跌停家數改用證交所每日收盤行情,修正 11/28 跟每日報表判斷不同:報表⛔、網頁🟡)
 // 前一版:2026-11-28-C(新增🌙美股夜間風險預警(⛔時個股改等開盤確認)、📐葛蘭碧八大法則、🐋籌碼動向、🏦券商分點,與每日報表同一套邏輯,只顯示不列入評分)
 // 前一版:2026-11-28-B(新增🚦大盤風險狀態(可追/優質・可進場依大盤改寫顯示)、🎯最終行動、🧭方向儀表,與每日報表同一套邏輯;AI 分析不可比最終行動更積極)
 // 前一版:2026-11-28-A(標題下加「🧠 看 SI 分析(要密碼)」「📊 景淵報表」連結;與每日報表同步的大功能分批進行)
@@ -3029,10 +3030,16 @@ function StockAnalyzer() {
               <div style={{ fontSize: 12, color: COLORS.textMuted }}>{result.code} · {result.market}</div>
               <div style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>{result.name}</div>
             </div>
-            <button onClick={addToWatchlist} style={{
-              background: 'transparent', border: `0.5px solid ${COLORS.goldDim}`, color: COLORS.gold,
-              borderRadius: 8, padding: '5px 10px', fontSize: 12, cursor: 'pointer',
-            }}>+ 追蹤</button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <a href={`/chart.html?code=${encodeURIComponent(result.code)}`} target="_blank" rel="noopener" style={{
+                background: 'transparent', border: `0.5px solid ${COLORS.goldDim}`, color: COLORS.gold, textDecoration: 'none',
+                borderRadius: 8, padding: '5px 10px', fontSize: 12, cursor: 'pointer',
+              }}>🤖 AI 看圖</a>
+              <button onClick={addToWatchlist} style={{
+                background: 'transparent', border: `0.5px solid ${COLORS.goldDim}`, color: COLORS.gold,
+                borderRadius: 8, padding: '5px 10px', fontSize: 12, cursor: 'pointer',
+              }}>+ 追蹤</button>
+            </div>
           </div>
 
           {result.insufficientData && (

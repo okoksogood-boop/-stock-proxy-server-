@@ -1,6 +1,7 @@
 // ============================================================
 // 台股即時分析 - 代理伺服器(Proxy Server)
-// 版本:2026-12-07-A(Yahoo 沒有美股夜盤成交,改從 Nasdaq 官網免金鑰 1 分線補夜盤;使用者 12/07 21:44 選「找其他免費來源」)
+// 版本:2026-12-08-A(新增 🤖 AI 看圖 /chart.html:K 線圖+自動支撐壓力+Gemini 免費金鑰問答(可附圖),要用當沖分析同一組帳密登入;使用者 12/08 08:16)
+// 前一版:2026-12-07-A(Yahoo 沒有美股夜盤成交,改從 Nasdaq 官網免金鑰 1 分線補夜盤;使用者 12/07 21:44 選「找其他免費來源」)
 // 前一版:2026-12-05-A(⚡當沖盤中頁上方加🌃美股夜盤報價:台積電ADR、輝達、超微、博通、美光、蘋果、QQQ、SOXX、SPY,/api/dt/us;美股 12/07 起 23 小時交易;使用者 12/05 06:04)
 // 前版:2026-12-04-F(股名改中文:電腦資料、證交所收盤行情,沒有再查證交所基本市況報導;追蹤、盤中、檢討都適用;使用者 12/04 08:32)
 // 前版:2026-12-04-E(盤前選股加「📋電腦追蹤清單」:讀手機網頁上傳的 dt_track.json,/api/dt/track;追蹤分析上限 60 檔;使用者 12/04 08:23)
@@ -27,7 +28,7 @@ const iconv = require('iconv-lite');
 
 const app = express();
 app.use(cors()); // 允許任何來源呼叫這台代理伺服器(給手機App用)
-app.use(express.json());
+app.use(express.json({ limit: '8mb' })); // 【2026-12-08-A】AI 看圖可以附圖表截圖,請求內容放寬到 8MB
 
 const PORT = process.env.PORT || 3000;
 
@@ -2223,6 +2224,110 @@ app.post('/api/dt/ai', dtAuth, async (req, res) => {
     if (!parsed || !parsed.analysis) return res.json({ analysis: null, debug: '⚠️ AI回應格式異常無法解析,請稍後再試一次' });
     return res.json({ analysis: parsed.analysis, bias: parsed.bias || '', engine: result.engine });
   } catch (e) { return res.json({ analysis: null, debug: `例外錯誤:${e.message}` }); }
+});
+
+// ==================== 【2026-12-08-A】🤖 AI 看圖(/chart.html) ====================
+// 使用者 12/08 08:16 要求依照 ChartPilot 做專用版:AI 看圖問答、自動畫支撐壓力、截圖/語音輸入;只用 Gemini 免費金鑰;台股任一檔;要登入(當沖分析同一組帳密)
+// 金鑰只從 Render 後台 Environment 的 GEMINI_FREE_KEY 讀取(這個 repo 是 Public,金鑰絕不寫進程式);沒設定時 AI 問答顯示設定說明,看圖功能照常
+const GEMINI_FREE_KEY = process.env.GEMINI_FREE_KEY || null;
+const CHART_AI_MODELS = String(process.env.GEMINI_FREE_MODELS || 'gemini-3.8-flash,gemini-4-hydrogen').split(',').map((s) => s.trim()).filter(Boolean);
+let chartNameCache = { at: 0, tw: null, otc: null };
+async function chartLookupName(code) {
+  if (!chartNameCache.tw || Date.now() - chartNameCache.at > 12 * 3600 * 1000) {
+    const tw = new Map(), otc = new Map();
+    try { for (const x of await getStockDayAllCached()) if (x && x.Code) tw.set(String(x.Code).trim(), String(x.Name || '').trim()); } catch (e) { }
+    try { for (const x of await getTpexCached('tpex_mainboard_daily_close_quotes')) { const c = tpexField(x, 'securitiescompanycode'); if (c) otc.set(String(c).trim(), String(tpexField(x, 'companyname') || '').trim()); } } catch (e) { }
+    if (tw.size || otc.size) chartNameCache = { at: Date.now(), tw, otc };
+  }
+  return (chartNameCache.tw && chartNameCache.tw.get(code)) || (chartNameCache.otc && chartNameCache.otc.get(code)) || '';
+}
+app.get('/api/chart/candles/:code', dtAuth, async (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  if (!/^[0-9]{4,6}[A-Z]?$/.test(code)) return res.status(400).json({ error: '代號格式不對' });
+  const range = ['6mo', '1y', '2y'].includes(String(req.query.range)) ? String(req.query.range) : '1y';
+  for (const [suf, market] of [['.TW', '上市'], ['.TWO', '上櫃']]) {
+    try {
+      const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${code}${suf}?range=${range}&interval=1d&_=${Date.now()}`, { headers: { 'User-Agent': 'Mozilla/5.0', 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(10000) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      const R = j && j.chart && j.chart.result && j.chart.result[0];
+      if (!R || !R.timestamp) continue;
+      const q = R.indicators.quote[0];
+      let candles = [];
+      for (let i = 0; i < R.timestamp.length; i++) {
+        const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
+        if ([o, h, l, c].some((x) => x == null || !isFinite(x))) continue;
+        candles.push({ t: toTaipeiDateStr(R.timestamp[i]), o: dtRound(o), h: dtRound(h), l: dtRound(l), c: dtRound(c), v: Math.round((v || 0) / 1000) });
+      }
+      // 同一天重複的只留最後一根;開盤前 Yahoo 先放的「幽靈K棒」(今天、量 0、四價相同)拿掉
+      const seen = new Map(); for (const b of candles) seen.set(b.t, b); candles = [...seen.values()];
+      const lb = candles[candles.length - 1];
+      if (lb && lb.t === toTaipeiDateStr(Date.now() / 1000) && lb.v === 0 && lb.o === lb.c && lb.h === lb.l) candles.pop();
+      if (candles.length < 5) continue;
+      const name = await chartLookupName(code);
+      return res.json({ code, name, market, candles, source: 'Yahoo Finance 日K(非官方)' });
+    } catch (e) { /* 換下一個市場 */ }
+  }
+  return res.status(404).json({ error: `查不到 ${code} 的K線資料(上市、上櫃都試過)` });
+});
+function chartAiPrompt(context, question) {
+  return `你是台股技術分析助手,只能根據下面提供的K線與程式算好的指標回答,不可編造沒提供的數字或新聞。
+請用台灣繁體中文回答,先給結論,再說明理由(引用具體價位),最後一句提醒風險;300字內。
+如果使用者要你畫線,或你認為有值得標出的價位,可以在 drawings 給最多 6 個:
+- 水平線:{"kind":"line","price":數字,"label":"10字內說明"}
+- 價格區間:{"kind":"zone","from":數字,"to":數字,"label":"10字內說明"}
+價位必須在資料的合理範圍內;沒有要畫就給空陣列。
+只回傳 JSON:{"answer":"回答文字","drawings":[...]}
+
+【資料】
+${String(context).slice(0, 12000)}
+
+【使用者問題】
+${String(question).slice(0, 1000)}`;
+}
+async function chartCallGeminiFree(contents) {
+  let last = '';
+  for (const model of CHART_AI_MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const gen = { temperature: 0.3, maxOutputTokens: 4096, responseMimeType: 'application/json' };
+      if (/hydrogen/i.test(model)) gen.thinkingConfig = { thinkingLevel: 'low' };
+      try {
+        const r = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_FREE_KEY }, body: JSON.stringify({ contents, generationConfig: gen }), signal: AbortSignal.timeout(90000) });
+        const data = await r.json();
+        if (r.ok) {
+          const text = ((data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || []).filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('').trim();
+          if (text) return { ok: true, text, model };
+          last = `${model} 沒有回答(finishReason=${data.candidates && data.candidates[0] && data.candidates[0].finishReason})`;
+          break;
+        }
+        const raw = JSON.stringify(data).slice(0, 300);
+        if (r.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw)) return { ok: false, error: 'Gemini 免費金鑰無效,請到 Render 後台 Environment 更新 GEMINI_FREE_KEY' };
+        last = `${model} HTTP ${r.status}`;
+        if ((r.status === 503 || r.status === 500) && attempt < 2) { await sleepMs(3000); continue; }
+        if (r.status === 429) last = `${model} 額度用完或太頻繁(429)`;
+        break;
+      } catch (e) { last = `${model} ${e.message}`; break; }
+    }
+  }
+  return { ok: false, error: `Gemini 免費金鑰暫時無法回答(${last});稍後再試` };
+}
+app.post('/api/chart/ai', dtAuth, async (req, res) => {
+  const { context, question, history, image } = req.body || {};
+  if (!context || !question) return res.status(400).json({ error: '缺少資料或問題' });
+  if (!GEMINI_FREE_KEY) return res.json({ answer: '⚠️ 還沒設定 Gemini 免費金鑰:請到 Render 後台 → 這個服務 → Environment,新增 GEMINI_FREE_KEY(值貼上你的 Gemini 免費金鑰),儲存後等重新部署完成再試。看圖、支撐壓力等功能不受影響。', drawings: [] });
+  const contents = [];
+  for (const h of (Array.isArray(history) ? history.slice(-6) : [])) {
+    if (h && (h.role === 'user' || h.role === 'model') && h.text) contents.push({ role: h.role, parts: [{ text: String(h.text).slice(0, 2000) }] });
+  }
+  const parts = [{ text: chartAiPrompt(context, question) }];
+  const m = typeof image === 'string' ? image.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/) : null;
+  if (m && m[2].length < 7 * 1024 * 1024) parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
+  contents.push({ role: 'user', parts });
+  const g = await chartCallGeminiFree(contents);
+  if (!g.ok) return res.json({ answer: '⚠️ ' + g.error, drawings: [] });
+  const parsed = parseAIJson(g.text);
+  if (!parsed || typeof parsed.answer !== 'string') return res.json({ answer: g.text.slice(0, 3000), drawings: [], model: g.model });
+  return res.json({ answer: parsed.answer, drawings: Array.isArray(parsed.drawings) ? parsed.drawings.slice(0, 8) : [], model: `Gemini 免費金鑰 ${g.model}${m ? '(有看圖)' : ''}` });
 });
 
 app.listen(PORT, () => {
